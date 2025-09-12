@@ -1,0 +1,36 @@
+clickhouse:
+  database: trading
+  host: 103.121.95.96
+  password: '123456'
+  port: 9000
+  user: default
+env: dev
+kafka:
+  bootstrap_servers: 103.121.95.96:9094
+  group_id_prefix: trading
+  sasl_mechanism: SCRAM-SHA-256
+  sasl_password: admin123456
+  sasl_username: admin
+  security_protocol: SASL_PLAINTEXT
+services:
+  clock:
+    enabled: true
+    port: 8001
+  decision_engine:
+    enabled: true
+    port: 8004
+  qlib_online:
+    enabled: true
+    port: 8003
+  tiger_adapter:
+    enabled: true
+    port: 8005
+  tiger_collector:
+    enabled: true
+    port: 8002
+tiger:
+  account: ''
+  app_key: ''
+  app_secret: ''
+  private_key_path: ''
+  sandbox: true

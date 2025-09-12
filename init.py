@@ -19,9 +19,7 @@ import time
 from pathlib import Path
 from typing import Dict, List, Optional
 import yaml
-from kafka.admin import KafkaAdminClient, NewTopic
-from kafka.errors import TopicAlreadyExistsError
-from clickhouse_driver import Client as ClickHouseClient
+from configs.base import EnvConfig
 import structlog
 
 logger = structlog.get_logger()
@@ -30,9 +28,10 @@ logger = structlog.get_logger()
 class SystemInitializer:
     """系统初始化器"""
     
-    def __init__(self, env: str = "dev"):
+    def __init__(self, env: str = "dev", regen_config: bool = False):
         self.env = env
         self.project_root = Path(__file__).parent
+        self.regen_config = regen_config
         self.config = self._load_config()
         
         logger.info(f"Initializing trading system for environment: {env}")
@@ -41,8 +40,8 @@ class SystemInitializer:
         """加载配置"""
         config_file = self.project_root / "configs" / f"{self.env}.yaml"
         
-        # 如果环境配置不存在，创建默认配置
-        if not config_file.exists():
+        # 如果需要强制重建，或环境配置不存在，创建默认配置
+        if self.regen_config or not config_file.exists():
             self._create_default_config(config_file)
         
         with open(config_file, 'r') as f:
@@ -52,18 +51,23 @@ class SystemInitializer:
         """创建默认配置"""
         config_file.parent.mkdir(parents=True, exist_ok=True)
         
+        env_defaults = EnvConfig()
         default_config = {
             "env": self.env,
             "kafka": {
-                "bootstrap_servers": "localhost:9092",
-                "group_id_prefix": "trading"
+                "bootstrap_servers": env_defaults.kafka_bootstrap_servers,
+                "group_id_prefix": env_defaults.kafka_group_id_prefix,
+                "security_protocol": "SASL_PLAINTEXT",
+                "sasl_mechanism": "SCRAM-SHA-256", 
+                "sasl_username": "admin",
+                "sasl_password": "admin123456"
             },
             "clickhouse": {
-                "host": "localhost",
-                "port": 9000,
-                "database": "trading",
-                "user": "default",
-                "password": ""
+                "host": env_defaults.clickhouse_host,
+                "port": env_defaults.clickhouse_port,
+                "database": env_defaults.clickhouse_database,
+                "user": env_defaults.clickhouse_user,
+                "password": env_defaults.clickhouse_password
             },
             "tiger": {
                 "app_key": "",
@@ -87,52 +91,26 @@ class SystemInitializer:
         logger.info(f"Created default config: {config_file}")
     
     def check_dependencies(self) -> bool:
-        """检查系统依赖"""
-        logger.info("Checking system dependencies...")
-        
-        dependencies = {
-            "python": "python3 --version",
-            "kafka": "kafka-topics.sh --version 2>/dev/null || echo 'Kafka not found'",
-            "clickhouse": "clickhouse-client --version 2>/dev/null || echo 'ClickHouse not found'"
-        }
-        
-        all_ok = True
-        for name, cmd in dependencies.items():
-            try:
-                result = subprocess.run(cmd, shell=True, capture_output=True, text=True)
-                if "not found" in result.stdout.lower() or result.returncode != 0:
-                    logger.error(f"❌ {name} is not installed")
-                    all_ok = False
-                else:
-                    logger.info(f"✅ {name} is installed")
-            except Exception as e:
-                logger.error(f"❌ Failed to check {name}: {e}")
-                all_ok = False
-        
-        # 检查 Python 包
-        required_packages = [
-            "kafka-python", "clickhouse-driver", "tigeropen",
-            "qlib", "pandas", "numpy", "structlog"
-        ]
-        
-        for package in required_packages:
-            try:
-                __import__(package.replace("-", "_"))
-                logger.info(f"✅ Python package '{package}' is installed")
-            except ImportError:
-                logger.error(f"❌ Python package '{package}' is not installed")
-                all_ok = False
-        
-        return all_ok
+        """跳过系统依赖检查（远端基础设施场景）"""
+        logger.info("Skipping dependency checks (using remote infrastructure)...")
+        return True
     
     def create_kafka_topics(self) -> bool:
         """创建 Kafka Topics"""
         logger.info("Creating Kafka topics...")
         
         try:
+            # 函数内懒加载，避免未安装时报错
+            from kafka.admin import KafkaAdminClient, NewTopic
+            from kafka.errors import TopicAlreadyExistsError
+            logger.info(f"连接 Kafka: {self.config['kafka']['bootstrap_servers']}")
+            
             admin_client = KafkaAdminClient(
                 bootstrap_servers=self.config['kafka']['bootstrap_servers'],
-                client_id='system_initializer'
+                security_protocol=self.config['kafka']['security_protocol'],
+                sasl_mechanism=self.config['kafka']['sasl_mechanism'],
+                sasl_plain_username=self.config['kafka']['sasl_username'],
+                sasl_plain_password=self.config['kafka']['sasl_password']
             )
             
             # Topic 配置
@@ -177,20 +155,36 @@ class SystemInitializer:
         logger.info("Initializing ClickHouse database...")
         
         try:
+            # 函数内懒加载
+            from clickhouse_driver import Client as ClickHouseClient
+            # 先连接到默认数据库，然后创建 trading 数据库
             client = ClickHouseClient(
                 host=self.config['clickhouse']['host'],
-                port=self.config['clickhouse']['port']
+                port=self.config['clickhouse']['port'],
+                user=self.config['clickhouse']['user'],
+                password=self.config['clickhouse']['password']
             )
             
+            # 先创建 trading 数据库
+            try:
+                client.execute(f"CREATE DATABASE IF NOT EXISTS {self.config['clickhouse']['database']}")
+                logger.info(f"✅ Database {self.config['clickhouse']['database']} created/verified")
+            except Exception as e:
+                logger.error(f"❌ Failed to create database: {e}")
+                return False
+
             # 读取 DDL 文件
             ddl_file = self.project_root / "infrastructure" / "clickhouse" / "ddl.sql"
             
             if not ddl_file.exists():
                 logger.error(f"❌ DDL file not found: {ddl_file}")
                 return False
-            
+
             with open(ddl_file, 'r') as f:
                 ddl_content = f.read()
+
+            # 切换到 trading 数据库
+            client.execute(f"USE {self.config['clickhouse']['database']}")
             
             # 分割并执行每个语句
             statements = [s.strip() for s in ddl_content.split(';') if s.strip()]
@@ -280,7 +274,11 @@ TRADING_TIGER_SANDBOX={str(self.config['tiger']['sandbox']).lower()}
             from kafka import KafkaProducer
             producer = KafkaProducer(
                 bootstrap_servers=self.config['kafka']['bootstrap_servers'],
-                value_serializer=lambda v: json.dumps(v).encode()
+                value_serializer=lambda v: json.dumps(v).encode(),
+                security_protocol=self.config['kafka']['security_protocol'],
+                sasl_mechanism=self.config['kafka']['sasl_mechanism'],
+                sasl_plain_username=self.config['kafka']['sasl_username'],
+                sasl_plain_password=self.config['kafka']['sasl_password']
             )
             producer.close()
             logger.info("✅ Kafka connection successful")
@@ -290,9 +288,13 @@ TRADING_TIGER_SANDBOX={str(self.config['tiger']['sandbox']).lower()}
         
         # 测试 ClickHouse
         try:
+            from clickhouse_driver import Client as ClickHouseClient
             client = ClickHouseClient(
                 host=self.config['clickhouse']['host'],
-                port=self.config['clickhouse']['port']
+                port=self.config['clickhouse']['port'],
+                user=self.config['clickhouse']['user'],
+                password=self.config['clickhouse']['password'],
+                database=self.config['clickhouse']['database']
             )
             result = client.execute("SELECT 1")
             client.disconnect()

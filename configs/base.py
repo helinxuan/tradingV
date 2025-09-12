@@ -14,7 +14,7 @@ class EnvConfig(BaseSettings):
     env: str = Field("dev", description="运行环境: dev/paper/live")
     
     # Kafka
-    kafka_bootstrap_servers: str = Field("103.121.95.96:9092")
+    kafka_bootstrap_servers: str = Field("103.121.95.96:9094")
     kafka_group_id_prefix: str = Field("trading")
     kafka_auto_offset_reset: str = Field("latest")
     

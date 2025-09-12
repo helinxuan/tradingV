@@ -2,8 +2,8 @@
 kafka-python==2.0.2
 confluent-kafka==2.3.0
 clickhouse-driver==0.2.6
-tigeropen==3.0.0
-qlib
+tigeropen>=3.4.6,<4.0.0
+pyqlib
 pandas==2.1.4
 numpy==1.24.3
 pytz==2023.3
@@ -23,7 +23,6 @@ opentelemetry-sdk==1.22.0
 
 # 异步处理
 aiohttp==3.9.1
-asyncio==3.4.3
 aiokafka==0.10.0
 
 # 数据处理

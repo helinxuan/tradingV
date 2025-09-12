@@ -6,13 +6,14 @@ from typing import Dict, List, Optional, Set
 import pandas as pd
 from tigeropen.common.consts import Market, BarPeriod
 from tigeropen.push.push_client import PushClient
-from tigeropen.tiger_open_config import TigerOpenConfig
+from tigeropen.tiger_open_config import TigerOpenClientConfig
 from tigeropen.trade.trade_client import TradeClient
 from tigeropen.quote.quote_client import QuoteClient
 import structlog
 
 from infrastructure.kafka.producer import AsyncProducer
 from configs.base import TradingConfig
+from configs.tiger_config import create_tiger_client_config
 
 logger = structlog.get_logger()
 
@@ -33,12 +34,8 @@ class TigerCollector:
         self.symbols = set(symbols)
         self.producer = AsyncProducer(config)
         
-        # Tiger API 配置
-        self.tiger_config = TigerOpenConfig(sandbox_debug=config.env.tiger_sandbox)
-        self.tiger_config.app_key = config.env.tiger_app_key
-        self.tiger_config.app_secret = config.env.tiger_app_secret
-        self.tiger_config.private_key_path = config.env.tiger_private_key_path
-        self.tiger_config.account = config.env.tiger_account
+        # Tiger API 配置 - 使用新的配置文件方式
+        self.tiger_config = create_tiger_client_config(config.env)
         
         # 客户端初始化
         self.quote_client = QuoteClient(self.tiger_config)
@@ -88,10 +85,7 @@ class TigerCollector:
     async def _connect_websocket(self):
         """连接 WebSocket"""
         try:
-            self.push_client = PushClient(
-                self.tiger_config.app_key,
-                self.tiger_config.private_key_path
-            )
+            self.push_client = PushClient(self.tiger_config)
             
             # 注册回调
             self.push_client.quote_changed = self._on_quote_changed

@@ -4,7 +4,7 @@ from datetime import datetime
 from typing import Dict, Optional, Set
 from enum import Enum
 import structlog
-from tigeropen.tiger_open_config import TigerOpenConfig
+from tigeropen.tiger_open_config import TigerOpenClientConfig
 from tigeropen.trade.trade_client import TradeClient
 from tigeropen.common.consts import Market, OrderType, OrderStatus
 from tigeropen.trade.request.model import AccountsParams, OrdersParams
@@ -12,6 +12,7 @@ from tigeropen.trade.request.model import AccountsParams, OrdersParams
 from infrastructure.kafka.consumer import AsyncConsumer
 from infrastructure.kafka.producer import AsyncProducer
 from configs.base import TradingConfig, MessageEnvelope
+from configs.tiger_config import create_tiger_client_config
 
 logger = structlog.get_logger()
 
@@ -44,12 +45,8 @@ class TigerAdapter:
         self.producer = AsyncProducer(config)
         self.order_consumer: Optional[AsyncConsumer] = None
         
-        # Tiger API 配置
-        self.tiger_config = TigerOpenConfig(sandbox_debug=config.env.tiger_sandbox)
-        self.tiger_config.app_key = config.env.tiger_app_key
-        self.tiger_config.app_secret = config.env.tiger_app_secret
-        self.tiger_config.private_key_path = config.env.tiger_private_key_path
-        self.tiger_config.account = config.env.tiger_account
+        # Tiger API 配置 - 使用新的配置文件方式
+        self.tiger_config = create_tiger_client_config(config.env)
         
         # 交易客户端
         self.trade_client = TradeClient(self.tiger_config)
@@ -67,8 +64,8 @@ class TigerAdapter:
         self._monitor_task: Optional[asyncio.Task] = None
         
         logger.info("Tiger adapter initialized",
-                   sandbox=config.env.tiger_sandbox,
-                   account=config.env.tiger_account)
+                   env=config.env.env,
+                   config_path=config.env.tiger_config_props_path)
     
     async def start(self):
         """启动适配器"""

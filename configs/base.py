@@ -6,6 +6,7 @@ from pydantic import BaseModel, Field
 from pydantic_settings import BaseSettings
 import os
 from pathlib import Path
+# Tiger 相关导入移至 tiger_config.py
 
 
 class EnvConfig(BaseSettings):
@@ -13,23 +14,29 @@ class EnvConfig(BaseSettings):
     env: str = Field("dev", description="运行环境: dev/paper/live")
     
     # Kafka
-    kafka_bootstrap_servers: str = Field("localhost:9092")
+    kafka_bootstrap_servers: str = Field("103.121.95.96:9092")
     kafka_group_id_prefix: str = Field("trading")
     kafka_auto_offset_reset: str = Field("latest")
     
     # ClickHouse
-    clickhouse_host: str = Field("localhost")
+    clickhouse_host: str = Field("103.121.95.96")
     clickhouse_port: int = Field(9000)
     clickhouse_database: str = Field("trading")
     clickhouse_user: str = Field("default")
-    clickhouse_password: str = Field("")
+    clickhouse_password: str = Field("123456")
     
-    # Tiger API
+    # Tiger API - 保留用于兼容性，实际使用配置文件
     tiger_app_key: str = Field("", description="Tiger App Key")
-    tiger_app_secret: str = Field("", description="Tiger App Secret")
+    tiger_app_secret: str = Field("", description="Tiger App Secret")  
     tiger_private_key_path: str = Field("", description="Tiger私钥路径")
     tiger_account: str = Field("", description="Tiger账户")
     tiger_sandbox: bool = Field(True, description="是否使用沙箱环境")
+    
+    # Tiger OpenAPI 配置文件路径
+    tiger_config_props_path: str = Field(
+        default_factory=lambda: str(Path(__file__).parent),
+        description="Tiger OpenAPI 配置文件路径"
+    )
     
     class Config:
         env_file = ".env"
@@ -169,6 +176,8 @@ class TradingConfig(BaseModel):
             risk=RiskConfig()
         )
 
+
+# Tiger 配置函数已移至 configs/tiger_config.py
 
 # 全局配置实例
 config = TradingConfig.load()

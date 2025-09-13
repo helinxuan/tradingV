@@ -66,7 +66,7 @@ def quick_start(env: str = "dev"):
             "required": True
         },
         {
-            "cmd": [sys.executable, "scripts/health_check.py", "--env", env],
+            "cmd": [sys.executable, "scripts/health_check.py", "--env", env, "--quick"],
             "description": "Health check",
             "required": False
         },

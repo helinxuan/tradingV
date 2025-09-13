@@ -242,45 +242,18 @@ class KillSwitch:
     def get_system_status(self) -> Dict:
         """获取系统当前状态"""
         try:
-            from scripts.health_check import HealthChecker
+            # 使用新的健康检查脚本
+            import subprocess
+            result = subprocess.run([
+                sys.executable, "scripts/health_check.py", 
+                "--env", self.env, "--json", "--quick"
+            ], capture_output=True, text=True, cwd=self.project_root)
             
-            health_checker = HealthChecker(self.env)
-            results = health_checker.run_all_checks(detailed=True)
-            
-            # 统计状态
-            status = {
-                "timestamp": datetime.now().isoformat(),
-                "environment": self.env,
-                "services": {},
-                "overall_status": "unknown"
-            }
-            
-            healthy_count = 0
-            total_count = 0
-            
-            for result in results:
-                if result.service.startswith("service_"):
-                    service_name = result.service.replace("service_", "")
-                    status["services"][service_name] = {
-                        "status": result.status,
-                        "message": result.message
-                    }
-                    
-                    if result.status == "healthy":
-                        healthy_count += 1
-                    total_count += 1
-            
-            # 确定整体状态
-            if total_count == 0:
-                status["overall_status"] = "no_services"
-            elif healthy_count == 0:
-                status["overall_status"] = "all_stopped"
-            elif healthy_count == total_count:
-                status["overall_status"] = "all_running"
+            if result.returncode == 0:
+                import json
+                return json.loads(result.stdout)
             else:
-                status["overall_status"] = "partial"
-            
-            return status
+                raise Exception(f"Health check failed: {result.stderr}")
             
         except Exception as e:
             logger.error("Failed to get system status", error=str(e))

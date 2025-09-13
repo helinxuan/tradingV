@@ -44,7 +44,7 @@ class SystemInitializer:
         if self.regen_config or not config_file.exists():
             self._create_default_config(config_file)
         
-        with open(config_file, 'r') as f:
+        with open(config_file, 'r', encoding='utf-8') as f:
             return yaml.safe_load(f)
     
     def _create_default_config(self, config_file: Path):
@@ -85,7 +85,7 @@ class SystemInitializer:
             }
         }
         
-        with open(config_file, 'w') as f:
+        with open(config_file, 'w', encoding='utf-8') as f:
             yaml.dump(default_config, f, default_flow_style=False)
         
         logger.info(f"Created default config: {config_file}")
@@ -291,7 +291,7 @@ TRADING_TIGER_ACCOUNT=
 TRADING_TIGER_SANDBOX={str(self.config['tiger']['sandbox']).lower()}
 """
         
-        with open(env_file, 'w') as f:
+        with open(env_file, 'w', encoding='utf-8') as f:
             f.write(env_content)
         
         logger.info("✅ Generated .env file (please add Tiger API credentials)")

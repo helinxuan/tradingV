@@ -6,12 +6,18 @@ clickhouse:
   user: default
 env: dev
 kafka:
-  bootstrap_servers: 192.168.0.3:9094
+  bootstrap_servers: 192.168.0.3:9092
   group_id_prefix: trading
-  sasl_mechanism: SCRAM-SHA-256
-  sasl_password: admin123456
-  sasl_username: admin
-  security_protocol: SASL_PLAINTEXT
+  security_protocol: PLAINTEXT  # 改为PLAINTEXT
+  # PLAINTEXT模式下这些字段不会被使用，但程序需要它们存在
+  sasl_mechanism: PLAIN
+  sasl_password: dummy
+  sasl_username: dummy
+  # dev注释掉SASL配置
+  # sasl_mechanism: SCRAM-SHA-256
+  # sasl_password: admin123456
+  # sasl_username: admin
+  # security_protocol: SASL_PLAINTEXT
 services:
   clock:
     enabled: true

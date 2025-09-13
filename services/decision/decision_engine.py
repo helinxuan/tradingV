@@ -270,7 +270,7 @@ class DecisionEngine:
             "order_type": "market",  # 简化：使用市价单
             "quantity": abs(quantity_diff),
             "strategy": signal.get('strategy', 'unknown'),
-            "signal_id": envelope.trace_id,
+            "signal_id": signal.get('trace_id', ''),
             "signal_strength": signal['signal_strength'],
             "create_time": datetime.utcnow().isoformat()
         }

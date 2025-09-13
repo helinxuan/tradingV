@@ -13,7 +13,7 @@ CREATE TABLE IF NOT EXISTS trading.market_bars_1m_stg (
     raw String COMMENT '原始Kafka消息(JSONEachRow)'
 ) ENGINE = Kafka()
 SETTINGS
-    kafka_broker_list = '103.121.95.96:9094',
+    kafka_broker_list = '${KAFKA_BOOTSTRAP_SERVERS}',
     kafka_topic_list = 'trading.market_live.v1',
     kafka_group_name = 'clickhouse_market',
     kafka_format = 'JSONEachRow',
@@ -25,7 +25,7 @@ CREATE TABLE IF NOT EXISTS trading.signals_stg (
     raw String COMMENT '原始Kafka消息(JSONEachRow)'
 ) ENGINE = Kafka()
 SETTINGS
-    kafka_broker_list = '103.121.95.96:9094',
+    kafka_broker_list = '${KAFKA_BOOTSTRAP_SERVERS}',
     kafka_topic_list = 'signals.live.v1.all',
     kafka_group_name = 'clickhouse_signals',
     kafka_format = 'JSONEachRow',
@@ -37,7 +37,7 @@ CREATE TABLE IF NOT EXISTS trading.orders_stg (
     raw String COMMENT '原始Kafka消息(JSONEachRow)'
 ) ENGINE = Kafka()
 SETTINGS
-    kafka_broker_list = '103.121.95.96:9094',
+    kafka_broker_list = '${KAFKA_BOOTSTRAP_SERVERS}',
     kafka_topic_list = 'orders.unified.live.v1.core',
     kafka_group_name = 'clickhouse_orders',
     kafka_format = 'JSONEachRow',
@@ -49,7 +49,7 @@ CREATE TABLE IF NOT EXISTS trading.fills_stg (
     raw String COMMENT '原始Kafka消息(JSONEachRow)'
 ) ENGINE = Kafka()
 SETTINGS
-    kafka_broker_list = '103.121.95.96:9094',
+    kafka_broker_list = '${KAFKA_BOOTSTRAP_SERVERS}',
     kafka_topic_list = 'fills.live.v1.core',
     kafka_group_name = 'clickhouse_fills',
     kafka_format = 'JSONEachRow',

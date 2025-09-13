@@ -13,13 +13,13 @@ class EnvConfig(BaseSettings):
     """环境配置"""
     env: str = Field("dev", description="运行环境: dev/paper/live")
     
-    # Kafka
-    kafka_bootstrap_servers: str = Field("103.121.95.96:9094")
+    # Kafka - dev环境配置
+    kafka_bootstrap_servers: str = Field("192.168.0.3:9094")
     kafka_group_id_prefix: str = Field("trading")
     kafka_auto_offset_reset: str = Field("latest")
     
-    # ClickHouse
-    clickhouse_host: str = Field("103.121.95.96")
+    # ClickHouse - dev环境配置
+    clickhouse_host: str = Field("192.168.0.3")
     clickhouse_port: int = Field(9000)
     clickhouse_database: str = Field("trading")  # 统一数据库，包含所有业务表
     clickhouse_user: str = Field("default")

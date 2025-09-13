@@ -155,78 +155,88 @@ class SystemInitializer:
         logger.info("Initializing ClickHouse database...")
         
         try:
-            # 函数内懒加载
-            from clickhouse_driver import Client as ClickHouseClient
-            # 先连接到默认数据库，然后创建 trading 数据库
-            client = ClickHouseClient(
-                host=self.config['clickhouse']['host'],
-                port=self.config['clickhouse']['port'],
-                user=self.config['clickhouse']['user'],
-                password=self.config['clickhouse']['password']
-            )
+            # 使用HTTP接口连接ClickHouse（更稳定）
+            import requests
+            from dotenv import load_dotenv
+            import os
             
-            # 创建统一数据库 (所有表都在 trading 数据库中)
-            databases_to_create = [
-                self.config['clickhouse']['database'],  # trading - 包含所有业务表
-            ]
+            # 加载环境变量
+            load_dotenv()
             
-            for db in databases_to_create:
-                try:
-                    client.execute(f"CREATE DATABASE IF NOT EXISTS {db}")
-                    logger.info(f"✅ Database {db} created/verified")
-                except Exception as e:
-                    logger.error(f"❌ Failed to create database {db}: {e}")
-                    return False
+            # 使用.env文件中的配置（优先级更高）
+            ch_host = os.getenv('TRADING_CLICKHOUSE_HOST') or self.config['clickhouse']['host']
+            ch_port = os.getenv('TRADING_CLICKHOUSE_HTTP_PORT', '8124')  # 使用HTTP端口
+            ch_user = os.getenv('TRADING_CLICKHOUSE_USER') or self.config['clickhouse']['user']
+            ch_password = os.getenv('TRADING_CLICKHOUSE_PASSWORD') or self.config['clickhouse']['password']
+            
+            base_url = f"http://{ch_host}:{ch_port}"
+            auth = (ch_user, ch_password)
+            
+            def execute_sql(sql):
+                response = requests.post(base_url, 
+                                       data=sql, 
+                                       auth=auth,
+                                       timeout=30)
+                return response
+            
+            # 测试连接
+            response = execute_sql('SELECT version()')
+            if response.status_code != 200:
+                raise Exception(f"ClickHouse连接失败: {response.text}")
+                
+            logger.info(f"✅ ClickHouse连接成功 (HTTP {ch_host}:{ch_port}), 版本: {response.text.strip()}")
+            
+            # 创建trading数据库
+            database = self.config['clickhouse']['database']
+            response = execute_sql(f"CREATE DATABASE IF NOT EXISTS {database}")
+            if response.status_code == 200:
+                logger.info(f"✅ Database {database} created/verified")
+            else:
+                logger.error(f"❌ Failed to create database {database}: {response.text}")
+                return False
 
-            # 读取 DDL 文件
+            # 读取DDL文件并替换占位符
             ddl_file = self.project_root / "infrastructure" / "clickhouse" / "ddl.sql"
             
             if not ddl_file.exists():
                 logger.error(f"❌ DDL file not found: {ddl_file}")
                 return False
 
-            with open(ddl_file, 'r') as f:
+            with open(ddl_file, 'r', encoding='utf-8') as f:
                 ddl_content = f.read()
 
-            # 切换到 trading 数据库
-            client.execute(f"USE {self.config['clickhouse']['database']}")
+            # 替换DDL中的环境变量占位符
+            kafka_bootstrap = os.getenv('TRADING_KAFKA_BOOTSTRAP_SERVERS') or self.config['kafka']['bootstrap_servers']
+            ddl_content = ddl_content.replace('${KAFKA_BOOTSTRAP_SERVERS}', kafka_bootstrap)
             
-            # 分割并执行每个语句 - 改进的分割逻辑
-            lines = ddl_content.split('\n')
+            # 解析DDL语句
+            import re
             statements = []
-            current_statement = []
+            for stmt in re.split(r';\\s*$', ddl_content, flags=re.MULTILINE):
+                stmt = stmt.strip()
+                if stmt and not stmt.startswith('--') and len(stmt) > 10:
+                    statements.append(stmt + ';')
             
-            for line in lines:
-                line = line.strip()
-                if not line or line.startswith('--'):
-                    continue
-                current_statement.append(line)
-                if line.endswith(';'):
-                    full_statement = ' '.join(current_statement).strip()
-                    if full_statement:
-                        statements.append(full_statement[:-1])  # 去掉末尾分号
-                    current_statement = []
+            logger.info(f"执行 {len(statements)} 条DDL语句...")
             
+            success_count = 0
             for i, statement in enumerate(statements, 1):
-                if statement.startswith('--') or not statement:
-                    continue
-                
                 try:
-                    client.execute(statement)
-                    logger.debug(f"✅ Executed statement {i}/{len(statements)}")
-                except Exception as e:
-                    if "already exists" in str(e).lower():
-                        logger.debug(f"✅ Object already exists (statement {i})")
-                    elif "does not exist" in str(e).lower() and "ALTER TABLE" in statement.upper():
-                        logger.warning(f"⚠️  Skipped ALTER TABLE on non-existent table (statement {i}): {statement[:50]}...")
-                    elif "could not find table" in str(e).lower():
-                        logger.warning(f"⚠️  Skipped operation on non-existent table (statement {i}): {statement[:50]}...")  
+                    response = execute_sql(statement)
+                    if response.status_code == 200:
+                        logger.debug(f"✅ Executed statement {i}/{len(statements)}")
+                        success_count += 1
                     else:
-                        logger.error(f"❌ Failed to execute statement {i}: {e}")
-                        logger.error(f"Statement was: {statement[:100]}...")
+                        error_msg = response.text
+                        if "already exists" in error_msg.lower():
+                            logger.debug(f"✅ Object already exists (statement {i})")
+                            success_count += 1
+                        else:
+                            logger.warning(f"⚠️ Statement {i} failed: {error_msg[:100]}")
+                except Exception as e:
+                    logger.warning(f"⚠️ Statement {i} exception: {str(e)[:100]}")
             
-            logger.info("✅ ClickHouse database initialized")
-            client.disconnect()
+            logger.info(f"✅ ClickHouse database initialized ({success_count}/{len(statements)} successful)")
             return True
             
         except Exception as e:
@@ -309,19 +319,31 @@ TRADING_TIGER_SANDBOX={str(self.config['tiger']['sandbox']).lower()}
             logger.error(f"❌ Kafka connection failed: {e}")
             all_ok = False
         
-        # 测试 ClickHouse
+        # 测试 ClickHouse (使用HTTP接口)
         try:
-            from clickhouse_driver import Client as ClickHouseClient
-            client = ClickHouseClient(
-                host=self.config['clickhouse']['host'],
-                port=self.config['clickhouse']['port'],
-                user=self.config['clickhouse']['user'],
-                password=self.config['clickhouse']['password'],
-                database=self.config['clickhouse']['database']
-            )
-            result = client.execute("SELECT 1")
-            client.disconnect()
-            logger.info("✅ ClickHouse connection successful")
+            import requests
+            import os
+            from dotenv import load_dotenv
+            
+            load_dotenv()
+            
+            ch_host = os.getenv('TRADING_CLICKHOUSE_HOST') or self.config['clickhouse']['host']
+            ch_port = os.getenv('TRADING_CLICKHOUSE_HTTP_PORT', '8124')
+            ch_user = os.getenv('TRADING_CLICKHOUSE_USER') or self.config['clickhouse']['user']
+            ch_password = os.getenv('TRADING_CLICKHOUSE_PASSWORD') or self.config['clickhouse']['password']
+            
+            base_url = f"http://{ch_host}:{ch_port}"
+            
+            response = requests.post(base_url, 
+                                   data="SELECT 1", 
+                                   auth=(ch_user, ch_password),
+                                   timeout=10)
+            
+            if response.status_code == 200:
+                logger.info(f"✅ ClickHouse connection successful (HTTP {ch_host}:{ch_port})")
+            else:
+                raise Exception(f"HTTP {response.status_code}: {response.text}")
+                
         except Exception as e:
             logger.error(f"❌ ClickHouse connection failed: {e}")
             all_ok = False

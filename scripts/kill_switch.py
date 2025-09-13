@@ -246,7 +246,7 @@ class KillSwitch:
             import subprocess
             result = subprocess.run([
                 sys.executable, "scripts/health_check.py", 
-                "--env", self.env, "--json", "--quick"
+                "--env", self.env, "--export"
             ], capture_output=True, text=True, cwd=self.project_root)
             
             if result.returncode == 0:

@@ -22,11 +22,20 @@ python init.py --env dev
 
 ### 启动服务
 ```bash
-# 1. 启动基础设施
-python scripts/start_infra.py
-
-# 2. 启动核心服务
+# 1. 启动所有服务（自动按依赖顺序）
 python scripts/start_services.py --env dev
+
+# 2. 查看服务状态
+python scripts/start_services.py --action status
+
+# 3. 查看服务日志
+python scripts/start_services.py --action logs --service clock
+
+# 4. 重启特定服务
+python scripts/start_services.py --action restart --service tiger_collector
+
+# 5. 停止所有服务
+python scripts/start_services.py --action stop
 ```
 
 ## 📊 系统架构
@@ -178,6 +187,40 @@ results = run_backtest(
     config=backtest_config
 )
 ```
+
+## 📊 开发进度
+
+### ✅ 已完成 (2025-01-13)
+- [x] 项目初始化脚本 (init.py)
+- [x] Kafka topics 创建
+- [x] ClickHouse 数据库和表结构
+- [x] 环境配置管理 (.env)
+- [x] 项目文档框架
+- [x] 服务启动脚本 (start_services.py) - **完成**
+  - 支持服务依赖检查和按顺序启动
+  - 自动监控和崩溃重启
+  - 日志管理和状态查看
+  - 优雅关闭处理
+
+### 🚧 进行中
+- [ ] 健康检查脚本 (health_check.py) - **待开始**
+
+### 📋 待开发
+#### 阶段一：运维工具链
+- [ ] 健康检查脚本 (health_check.py)
+- [ ] 紧急停止脚本 (kill_switch.py)
+
+#### 阶段二：核心服务
+- [ ] Clock Service 完善
+- [ ] Tiger Collector 数据采集
+- [ ] Qlib Online 在线推理
+- [ ] Decision Engine 风控决策
+- [ ] Tiger Adapter 订单执行
+
+#### 阶段三：监控与测试
+- [ ] Prometheus 监控指标
+- [ ] 单元测试框架
+- [ ] 集成测试套件
 
 ## 🚦 部署流程
 

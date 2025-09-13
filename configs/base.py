@@ -21,6 +21,7 @@ class EnvConfig(BaseSettings):
     # ClickHouse - dev环境配置
     clickhouse_host: str = Field("192.168.0.3")
     clickhouse_port: int = Field(9000)
+    clickhouse_http_port: int = Field(8124)  # HTTP端口
     clickhouse_database: str = Field("trading")  # 统一数据库，包含所有业务表
     clickhouse_user: str = Field("default")
     clickhouse_password: str = Field("123456")

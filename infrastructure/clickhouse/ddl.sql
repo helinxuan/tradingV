@@ -3,62 +3,65 @@
 
 -- 创建数据库
 CREATE DATABASE IF NOT EXISTS trading;
-CREATE DATABASE IF NOT EXISTS market;
 
 -- ========================================
 -- 1. Kafka 摄入层 (_stg tables)
 -- ========================================
 
 -- 市场数据摄入表
-CREATE TABLE IF NOT EXISTS market.bars_1m_stg (
-    raw String
+CREATE TABLE IF NOT EXISTS trading.market_bars_1m_stg (
+    raw String COMMENT '原始Kafka消息(JSONEachRow)'
 ) ENGINE = Kafka()
 SETTINGS
-    kafka_broker_list = 'localhost:9092',
-    kafka_topic_list = 'market.live.v1',
+    kafka_broker_list = '103.121.95.96:9094',
+    kafka_topic_list = 'trading.market_live.v1',
     kafka_group_name = 'clickhouse_market',
     kafka_format = 'JSONEachRow',
-    kafka_num_consumers = 2;
+    kafka_num_consumers = 2
+COMMENT 'Kafka摄入表：1分钟市场数据（实时行情）';
 
 -- 信号数据摄入表
 CREATE TABLE IF NOT EXISTS trading.signals_stg (
-    raw String
+    raw String COMMENT '原始Kafka消息(JSONEachRow)'
 ) ENGINE = Kafka()
 SETTINGS
-    kafka_broker_list = 'localhost:9092',
+    kafka_broker_list = '103.121.95.96:9094',
     kafka_topic_list = 'signals.live.v1.all',
     kafka_group_name = 'clickhouse_signals',
     kafka_format = 'JSONEachRow',
-    kafka_num_consumers = 1;
+    kafka_num_consumers = 1
+COMMENT 'Kafka摄入表：交易信号数据（全量）';
 
 -- 订单数据摄入表
 CREATE TABLE IF NOT EXISTS trading.orders_stg (
-    raw String
+    raw String COMMENT '原始Kafka消息(JSONEachRow)'
 ) ENGINE = Kafka()
 SETTINGS
-    kafka_broker_list = 'localhost:9092',
+    kafka_broker_list = '103.121.95.96:9094',
     kafka_topic_list = 'orders.unified.live.v1.core',
     kafka_group_name = 'clickhouse_orders',
     kafka_format = 'JSONEachRow',
-    kafka_num_consumers = 1;
+    kafka_num_consumers = 1
+COMMENT 'Kafka摄入表：统一订单（核心）';
 
 -- 成交数据摄入表
 CREATE TABLE IF NOT EXISTS trading.fills_stg (
-    raw String
+    raw String COMMENT '原始Kafka消息(JSONEachRow)'
 ) ENGINE = Kafka()
 SETTINGS
-    kafka_broker_list = 'localhost:9092',
+    kafka_broker_list = '103.121.95.96:9094',
     kafka_topic_list = 'fills.live.v1.core',
     kafka_group_name = 'clickhouse_fills',
     kafka_format = 'JSONEachRow',
-    kafka_num_consumers = 1;
+    kafka_num_consumers = 1
+COMMENT 'Kafka摄入表：成交数据（核心）';
 
 -- ========================================
 -- 2. 核心存储层 (_core tables)
 -- ========================================
 
 -- 分钟K线核心表
-CREATE TABLE IF NOT EXISTS market.bars_1m_core (
+CREATE TABLE IF NOT EXISTS trading.market_bars_1m_core (
     symbol String COMMENT '股票代码',
     timestamp DateTime64(3, 'UTC') COMMENT '时间戳',
     open Decimal(10, 2) COMMENT '开盘价',
@@ -76,7 +79,7 @@ PARTITION BY toYYYYMM(timestamp)
 ORDER BY (symbol, timestamp)
 TTL timestamp + INTERVAL 90 DAY
 SETTINGS index_granularity = 8192
-COMMENT = '分钟K线数据表';
+COMMENT '分钟K线数据表';
 
 -- 交易信号核心表
 CREATE TABLE IF NOT EXISTS trading.signals_core (
@@ -87,8 +90,8 @@ CREATE TABLE IF NOT EXISTS trading.signals_core (
     signal_strength Decimal(5, 4) COMMENT '信号强度',
     target_position Decimal(5, 4) COMMENT '目标仓位',
     model_version String COMMENT '模型版本',
-    features Map(String, Float64) COMMENT '特征值',
-    scores Map(String, Float64) COMMENT '各项得分',
+    features String COMMENT '特征值（JSON字符串）',
+    scores String COMMENT '各项得分（JSON字符串）',
     trace_id String COMMENT '追踪ID',
     env String COMMENT '环境标识',
     ingest_time DateTime64(3) DEFAULT now64(3) COMMENT '摄入时间'
@@ -96,7 +99,7 @@ CREATE TABLE IF NOT EXISTS trading.signals_core (
 PARTITION BY (toYYYYMM(timestamp), strategy)
 ORDER BY (symbol, timestamp, strategy)
 TTL timestamp + INTERVAL 30 DAY
-COMMENT = '交易信号表';
+COMMENT '交易信号表';
 
 -- 订单核心表
 CREATE TABLE IF NOT EXISTS trading.orders_unified_core (
@@ -119,7 +122,7 @@ CREATE TABLE IF NOT EXISTS trading.orders_unified_core (
 PARTITION BY toYYYYMM(create_time)
 ORDER BY (client_oid, create_time)
 TTL create_time + INTERVAL 180 DAY
-COMMENT = '统一订单表';
+COMMENT '统一订单表';
 
 -- 成交核心表
 CREATE TABLE IF NOT EXISTS trading.fills_core (
@@ -140,7 +143,7 @@ CREATE TABLE IF NOT EXISTS trading.fills_core (
 PARTITION BY toYYYYMM(fill_time)
 ORDER BY (fill_id, fill_time)
 TTL fill_time + INTERVAL 180 DAY
-COMMENT = '成交记录表';
+COMMENT '成交记录表';
 
 -- 持仓快照表
 CREATE TABLE IF NOT EXISTS trading.positions_snapshot (
@@ -158,7 +161,7 @@ CREATE TABLE IF NOT EXISTS trading.positions_snapshot (
 PARTITION BY toYYYYMMDD(timestamp)
 ORDER BY (symbol, timestamp, strategy)
 TTL timestamp + INTERVAL 30 DAY
-COMMENT = '持仓快照表';
+COMMENT '持仓快照表';
 
 -- 账户快照表
 CREATE TABLE IF NOT EXISTS trading.account_snapshot (
@@ -175,14 +178,14 @@ CREATE TABLE IF NOT EXISTS trading.account_snapshot (
 PARTITION BY toYYYYMM(timestamp)
 ORDER BY timestamp
 TTL timestamp + INTERVAL 90 DAY
-COMMENT = '账户快照表';
+COMMENT '账户快照表';
 
 -- ========================================
 -- 3. 物化视图 (Materialized Views)
 -- ========================================
 
 -- 从 Kafka 到核心表的物化视图
-CREATE MATERIALIZED VIEW IF NOT EXISTS market.bars_1m_mv TO market.bars_1m_core AS
+CREATE MATERIALIZED VIEW IF NOT EXISTS trading.market_bars_1m_mv TO trading.market_bars_1m_core AS
 SELECT
     JSONExtractString(raw, 'payload.symbol') AS symbol,
     parseDateTimeBestEffort(JSONExtractString(raw, 'payload.timestamp')) AS timestamp,
@@ -196,7 +199,7 @@ SELECT
     JSONExtractString(raw, 'env') AS env,
     JSONExtractString(raw, 'trace_id') AS trace_id,
     now64(3) AS ingest_time
-FROM market.bars_1m_stg
+FROM trading.market_bars_1m_stg
 WHERE JSONExtractString(raw, 'env') != 'replay' OR JSONExtractString(raw, 'is_replay') = '0';
 
 -- 信号物化视图
@@ -209,8 +212,8 @@ SELECT
     JSONExtractFloat(raw, 'payload.signal_strength') AS signal_strength,
     JSONExtractFloat(raw, 'payload.target_position') AS target_position,
     JSONExtractString(raw, 'payload.model_version') AS model_version,
-    CAST(JSONExtractRaw(raw, 'payload.features') AS Map(String, Float64)) AS features,
-    CAST(JSONExtractRaw(raw, 'payload.scores') AS Map(String, Float64)) AS scores,
+    JSONExtractRaw(raw, 'payload.features') AS features,
+    JSONExtractRaw(raw, 'payload.scores') AS scores,
     JSONExtractString(raw, 'trace_id') AS trace_id,
     JSONExtractString(raw, 'env') AS env,
     now64(3) AS ingest_time
@@ -220,46 +223,76 @@ FROM trading.signals_stg;
 -- 4. 聚合表 (Aggregation Tables)
 -- ========================================
 
--- 5分钟K线聚合
-CREATE TABLE IF NOT EXISTS market.bars_5m_agg
-ENGINE = AggregatingMergeTree()
+-- ========================================
+-- 4.1 VWAP分步计算中间表 (方案2)
+-- ========================================
+
+-- 5分钟VWAP中间计算表
+CREATE TABLE IF NOT EXISTS trading.market_bars_5m_vwap_intermediate (
+    symbol String COMMENT '股票代码',
+    timestamp DateTime64(3, 'UTC') COMMENT '5分钟起始时间',
+    volume_sum UInt64 COMMENT '成交量合计',
+    vwap_volume_sum Decimal(18, 6) COMMENT 'VWAP*Volume累计值',
+    trades_count_sum UInt32 COMMENT '成交笔数合计'
+)
+ENGINE = ReplacingMergeTree()
 PARTITION BY toYYYYMM(timestamp)
 ORDER BY (symbol, timestamp)
-AS SELECT
-    symbol,
-    toStartOfFiveMinutes(timestamp) AS timestamp,
-    argMin(open, timestamp) AS open,
-    max(high) AS high,
-    min(low) AS low,
-    argMax(close, timestamp) AS close,
-    sum(volume) AS volume,
-    sum(volume * vwap) / sum(volume) AS vwap
-FROM market.bars_1m_core
-GROUP BY symbol, toStartOfFiveMinutes(timestamp);
+COMMENT '5分钟VWAP中间计算表';
 
--- 日线聚合
-CREATE TABLE IF NOT EXISTS market.bars_daily_agg
-ENGINE = AggregatingMergeTree()
+-- 日线VWAP中间计算表
+CREATE TABLE IF NOT EXISTS trading.market_bars_daily_vwap_intermediate (
+    symbol String COMMENT '股票代码',
+    date Date COMMENT '交易日',
+    volume_sum UInt64 COMMENT '成交量合计',
+    vwap_volume_sum Decimal(18, 6) COMMENT 'VWAP*Volume累计值',
+    trades_count_sum UInt32 COMMENT '成交笔数合计'
+)
+ENGINE = ReplacingMergeTree()
 PARTITION BY toYYYYMM(date)
 ORDER BY (symbol, date)
-AS SELECT
-    symbol,
-    toDate(timestamp) AS date,
-    argMin(open, timestamp) AS open,
-    max(high) AS high,
-    min(low) AS low,
-    argMax(close, timestamp) AS close,
-    sum(volume) AS volume,
-    sum(volume * vwap) / sum(volume) AS vwap
-FROM market.bars_1m_core
-GROUP BY symbol, toDate(timestamp);
+COMMENT '日线VWAP中间计算表';
+
+-- 5分钟K线聚合
+CREATE TABLE IF NOT EXISTS trading.market_bars_5m_agg (
+    symbol String COMMENT '股票代码',
+    timestamp DateTime64(3, 'UTC') COMMENT '5分钟起始时间',
+    open Decimal(10, 2) COMMENT '5分钟开盘价',
+    high Decimal(10, 2) COMMENT '5分钟最高价',
+    low Decimal(10, 2) COMMENT '5分钟最低价',
+    close Decimal(10, 2) COMMENT '5分钟收盘价',
+    volume UInt64 COMMENT '5分钟成交量合计',
+    vwap Decimal(12, 6) COMMENT '5分钟VWAP（通过中间表计算）',
+    trades_count UInt32 COMMENT '5分钟成交笔数合计'
+)
+ENGINE = ReplacingMergeTree()
+PARTITION BY toYYYYMM(timestamp)
+ORDER BY (symbol, timestamp)
+COMMENT '5分钟K线聚合';
+
+-- 日线聚合
+CREATE TABLE IF NOT EXISTS trading.market_bars_daily_agg (
+    symbol String COMMENT '股票代码',
+    date Date COMMENT '交易日',
+    open Decimal(10, 2) COMMENT '日线开盘价',
+    high Decimal(10, 2) COMMENT '日线最高价',
+    low Decimal(10, 2) COMMENT '日线最低价',
+    close Decimal(10, 2) COMMENT '日线收盘价',
+    volume UInt64 COMMENT '日成交量合计',
+    vwap Decimal(12, 6) COMMENT '日线VWAP（通过中间表计算）',
+    trades_count UInt32 COMMENT '日成交笔数合计'
+)
+ENGINE = ReplacingMergeTree()
+PARTITION BY toYYYYMM(date)
+ORDER BY (symbol, date)
+COMMENT '日线聚合';
 
 -- ========================================
 -- 5. 索引优化
 -- ========================================
 
 -- 为常用查询添加跳数索引
-ALTER TABLE market.bars_1m_core ADD INDEX idx_symbol_minmax (symbol) TYPE minmax GRANULARITY 4;
+ALTER TABLE trading.market_bars_1m_core ADD INDEX idx_symbol_minmax (symbol) TYPE minmax GRANULARITY 4;
 ALTER TABLE trading.signals_core ADD INDEX idx_strategy_bloom (strategy) TYPE bloom_filter() GRANULARITY 4;
 ALTER TABLE trading.orders_unified_core ADD INDEX idx_status_set (status) TYPE set(10) GRANULARITY 4;
 
@@ -268,7 +301,7 @@ ALTER TABLE trading.orders_unified_core ADD INDEX idx_status_set (status) TYPE s
 -- ========================================
 
 -- 股票信息字典
-CREATE DICTIONARY IF NOT EXISTS market.symbol_info (
+CREATE DICTIONARY IF NOT EXISTS trading.market_symbol_info (
     symbol String,
     name String,
     sector String,
@@ -292,3 +325,85 @@ LIFETIME(MIN 3600 MAX 7200);
 -- 创建写入用户（用于服务写入）
 -- CREATE USER IF NOT EXISTS 'writer' IDENTIFIED BY 'writer_password';
 -- GRANT INSERT, SELECT ON *.* TO writer;
+
+-- ========================================
+-- 8. VWAP分步计算物化视图 (方案2 - 简化版)
+-- ========================================
+
+-- 第一步：只计算VWAP中间值，不做其他聚合
+CREATE MATERIALIZED VIEW IF NOT EXISTS trading.market_bars_5m_vwap_mv TO trading.market_bars_5m_vwap_intermediate AS
+WITH 
+    grouped_data AS (
+        SELECT
+            symbol,
+            toStartOfInterval(timestamp, INTERVAL 5 MINUTE) AS time_bucket,
+            sum(volume) AS volume_sum,
+            sum(vwap * volume) AS vwap_volume_sum,
+            sum(trades_count) AS trades_count_sum
+        FROM trading.market_bars_1m_core
+        GROUP BY symbol, time_bucket
+    )
+SELECT
+    symbol,
+    time_bucket AS timestamp,
+    volume_sum,
+    vwap_volume_sum,
+    trades_count_sum
+FROM grouped_data;
+
+CREATE MATERIALIZED VIEW IF NOT EXISTS trading.market_bars_daily_vwap_mv TO trading.market_bars_daily_vwap_intermediate AS
+SELECT
+    symbol,
+    toDate(timestamp) AS date,
+    sum(volume) AS volume_sum,
+    sum(vwap * volume) AS vwap_volume_sum,
+    sum(trades_count) AS trades_count_sum
+FROM trading.market_bars_1m_core
+GROUP BY symbol, toDate(timestamp);
+
+-- 注意：最终的5分钟和日线聚合表需要通过应用层逻辑或定时任务填充
+-- 应用层可以通过以下逻辑计算正确的VWAP：
+-- 1. 从 market_bars_5m_vwap_intermediate 获取 vwap_volume_sum 和 volume_sum
+-- 2. 计算 vwap = vwap_volume_sum / volume_sum
+-- 3. 从 market_bars_1m_core 聚合 OHLC 数据
+-- 4. 插入到 market_bars_5m_agg 表中
+
+-- ========================================
+-- 9. 查询示例 (方案2分步计算)
+-- ========================================
+
+-- 查询5分钟VWAP中间计算数据
+-- SELECT 
+--     symbol,
+--     timestamp,
+--     volume_sum,
+--     vwap_volume_sum,
+--     vwap_volume_sum / volume_sum AS calculated_vwap,
+--     trades_count_sum
+-- FROM trading.market_bars_5m_vwap_intermediate
+-- WHERE symbol = 'AAPL' AND timestamp >= '2025-01-01'
+-- ORDER BY timestamp;
+
+-- 应用层VWAP计算示例 (插入到最终聚合表)
+-- INSERT INTO trading.market_bars_5m_agg
+-- SELECT 
+--     bars.symbol,
+--     toStartOfInterval(bars.timestamp, INTERVAL 5 MINUTE) AS timestamp,
+--     argMin(bars.open, bars.timestamp) AS open,
+--     max(bars.high) AS high,
+--     min(bars.low) AS low,
+--     argMax(bars.close, bars.timestamp) AS close,
+--     vwap_data.volume_sum AS volume,
+--     vwap_data.vwap_volume_sum / vwap_data.volume_sum AS vwap,
+--     vwap_data.trades_count_sum AS trades_count
+-- FROM trading.market_bars_1m_core AS bars
+-- JOIN trading.market_bars_5m_vwap_intermediate AS vwap_data 
+--     ON bars.symbol = vwap_data.symbol 
+--     AND toStartOfInterval(bars.timestamp, INTERVAL 5 MINUTE) = vwap_data.timestamp
+-- WHERE bars.timestamp >= '2025-01-01'
+-- GROUP BY bars.symbol, toStartOfInterval(bars.timestamp, INTERVAL 5 MINUTE), 
+--          vwap_data.volume_sum, vwap_data.vwap_volume_sum, vwap_data.trades_count_sum
+-- ORDER BY bars.symbol, timestamp;
+
+-- 正确的VWAP计算公式：sum(vwap * volume) / sum(volume)
+-- 方案2通过中间表避免了ClickHouse嵌套聚合函数的限制

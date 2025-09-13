@@ -165,13 +165,18 @@ class SystemInitializer:
                 password=self.config['clickhouse']['password']
             )
             
-            # 先创建 trading 数据库
-            try:
-                client.execute(f"CREATE DATABASE IF NOT EXISTS {self.config['clickhouse']['database']}")
-                logger.info(f"✅ Database {self.config['clickhouse']['database']} created/verified")
-            except Exception as e:
-                logger.error(f"❌ Failed to create database: {e}")
-                return False
+            # 创建统一数据库 (所有表都在 trading 数据库中)
+            databases_to_create = [
+                self.config['clickhouse']['database'],  # trading - 包含所有业务表
+            ]
+            
+            for db in databases_to_create:
+                try:
+                    client.execute(f"CREATE DATABASE IF NOT EXISTS {db}")
+                    logger.info(f"✅ Database {db} created/verified")
+                except Exception as e:
+                    logger.error(f"❌ Failed to create database {db}: {e}")
+                    return False
 
             # 读取 DDL 文件
             ddl_file = self.project_root / "infrastructure" / "clickhouse" / "ddl.sql"
@@ -186,8 +191,21 @@ class SystemInitializer:
             # 切换到 trading 数据库
             client.execute(f"USE {self.config['clickhouse']['database']}")
             
-            # 分割并执行每个语句
-            statements = [s.strip() for s in ddl_content.split(';') if s.strip()]
+            # 分割并执行每个语句 - 改进的分割逻辑
+            lines = ddl_content.split('\n')
+            statements = []
+            current_statement = []
+            
+            for line in lines:
+                line = line.strip()
+                if not line or line.startswith('--'):
+                    continue
+                current_statement.append(line)
+                if line.endswith(';'):
+                    full_statement = ' '.join(current_statement).strip()
+                    if full_statement:
+                        statements.append(full_statement[:-1])  # 去掉末尾分号
+                    current_statement = []
             
             for i, statement in enumerate(statements, 1):
                 if statement.startswith('--') or not statement:
@@ -195,12 +213,17 @@ class SystemInitializer:
                 
                 try:
                     client.execute(statement)
-                    logger.debug(f"Executed statement {i}/{len(statements)}")
+                    logger.debug(f"✅ Executed statement {i}/{len(statements)}")
                 except Exception as e:
                     if "already exists" in str(e).lower():
-                        logger.debug(f"Object already exists (statement {i})")
+                        logger.debug(f"✅ Object already exists (statement {i})")
+                    elif "does not exist" in str(e).lower() and "ALTER TABLE" in statement.upper():
+                        logger.warning(f"⚠️  Skipped ALTER TABLE on non-existent table (statement {i}): {statement[:50]}...")
+                    elif "could not find table" in str(e).lower():
+                        logger.warning(f"⚠️  Skipped operation on non-existent table (statement {i}): {statement[:50]}...")  
                     else:
-                        logger.error(f"Failed to execute statement {i}: {e}")
+                        logger.error(f"❌ Failed to execute statement {i}: {e}")
+                        logger.error(f"Statement was: {statement[:100]}...")
             
             logger.info("✅ ClickHouse database initialized")
             client.disconnect()
@@ -351,7 +374,7 @@ Next Steps:
 
 4. Monitor system:
    - Logs: tail -f logs/*.log
-   - Kafka: kafka-topics.sh --list --bootstrap-server localhost:9092
+   - Kafka: kafka-topics.sh --list --bootstrap-server localhost:9094
    - ClickHouse: clickhouse-client -q "SELECT * FROM system.tables WHERE database='trading'"
 
 5. Run backtest:
@@ -386,6 +409,12 @@ def main():
     
     # 配置日志
     log_level = "DEBUG" if args.verbose else "INFO"
+    import logging
+    logging.basicConfig(
+        level=getattr(logging, log_level),
+        format='%(asctime)s [%(levelname)s] %(message)s'
+    )
+    
     structlog.configure(
         processors=[
             structlog.stdlib.filter_by_level,

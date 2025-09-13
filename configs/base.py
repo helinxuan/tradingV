@@ -21,7 +21,7 @@ class EnvConfig(BaseSettings):
     # ClickHouse
     clickhouse_host: str = Field("103.121.95.96")
     clickhouse_port: int = Field(9000)
-    clickhouse_database: str = Field("trading")
+    clickhouse_database: str = Field("trading")  # 统一数据库，包含所有业务表
     clickhouse_user: str = Field("default")
     clickhouse_password: str = Field("123456")
     

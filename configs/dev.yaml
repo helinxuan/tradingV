@@ -1,6 +1,7 @@
 clickhouse:
   database: trading
-  host: 103.121.95.96
+  # host: 103.121.95.96
+  host: 192.168.0.3
   password: '123456'
   port: 9000
   user: default

@@ -148,14 +148,20 @@ strategies:
 
 ### 紧急操作
 ```bash
-# 停止所有交易
-python scripts/kill_switch.py --action flatten_all
-
-# 取消所有订单
-python scripts/kill_switch.py --action cancel_all
-
 # 系统健康检查
 python scripts/health_check.py
+
+# 持续监控（每5秒检查一次）
+python scripts/health_check.py --watch 5
+
+# 导出健康报告
+python scripts/health_check.py --export
+
+# 停止所有交易（待实现）
+python scripts/kill_switch.py --action flatten_all
+
+# 取消所有订单（待实现）
+python scripts/kill_switch.py --action cancel_all
 ```
 
 ## 📈 回测研究
@@ -196,31 +202,58 @@ results = run_backtest(
 - [x] ClickHouse 数据库和表结构
 - [x] 环境配置管理 (.env)
 - [x] 项目文档框架
-- [x] 服务启动脚本 (start_services.py) - **完成**
+- [x] 服务启动脚本 (start_services.py)
   - 支持服务依赖检查和按顺序启动
   - 自动监控和崩溃重启
   - 日志管理和状态查看
   - 优雅关闭处理
+- [x] 健康检查脚本 (health_check.py)
+  - 基础设施健康检查（Kafka、ClickHouse、网络）
+  - 服务状态监控
+  - 数据流验证
+  - 系统资源监控
+  - JSON 报告导出
+  - 持续监控模式
+- [x] Clock Service 核心功能 - **完成**
+  - 分钟级时钟事件生成
+  - 水印机制（45秒延迟）
+  - 优雅期处理（15秒）
+  - 完整交易日历（含美股节假日）
+  - 市场状态跟踪（pre_market/open/after_market/closed）
+  - 健康检查端点（http://localhost:8001/health）
+  - 监控指标端点（http://localhost:8001/metrics）
+  - 状态查询端点（http://localhost:8001/status）
+  - 订阅管理功能
+  - 错误重试和恢复机制
 
 ### 🚧 进行中
-- [ ] 健康检查脚本 (health_check.py) - **待开始**
+- [ ] Qlib 离线数据集成 - **优先**
+- [ ] 模拟数据生成器 (Mock Data Generator)
 
-### 📋 待开发
+### 📋 待开发（优先级已调整）
 #### 阶段一：运维工具链
-- [ ] 健康检查脚本 (health_check.py)
 - [ ] 紧急停止脚本 (kill_switch.py)
 
-#### 阶段二：核心服务
-- [ ] Clock Service 完善
-- [ ] Tiger Collector 数据采集
+#### 阶段二：数据和回测系统（当前重点）
+- [ ] Qlib Offline 训练系统完善
+- [ ] 数据回放服务 (Data Replay Service)
+- [ ] 回测引擎 (Backtest Engine)
+- [ ] 特征工程框架
+
+#### 阶段三：模拟交易系统
 - [ ] Qlib Online 在线推理
 - [ ] Decision Engine 风控决策
-- [ ] Tiger Adapter 订单执行
+- [ ] 模拟交易适配器
 
-#### 阶段三：监控与测试
+#### 阶段四：实盘准备（待 Tiger API 权限）
+- [ ] Tiger Collector 数据采集
+- [ ] Tiger Adapter 订单执行
+- [ ] 实盘风控系统
+
+#### 阶段五：监控与优化
 - [ ] Prometheus 监控指标
-- [ ] 单元测试框架
-- [ ] 集成测试套件
+- [ ] 性能优化
+- [ ] 自动化测试套件
 
 ## 🚦 部署流程
 

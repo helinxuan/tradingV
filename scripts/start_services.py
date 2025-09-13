@@ -1,309 +1,460 @@
 #!/usr/bin/env python3
 """
-交易系统服务启动脚本
+美股分钟级实盘交易系统 - 服务启动管理脚本
 
-使用方法：
-python scripts/start_services.py --env dev
-python scripts/start_services.py --env dev --services clock,tiger_collector
+功能：
+1. 按正确顺序启动所有服务
+2. 服务依赖检查
+3. 健康检查和重试机制
+4. 优雅关闭处理
+5. 日志管理和监控
 """
 
 import os
 import sys
 import subprocess
-import argparse
-import time
 import signal
+import time
+import argparse
+import json
 from pathlib import Path
-from typing import List, Dict, Optional
-import yaml
-import structlog
+from typing import Dict, List, Optional, Tuple
+from dataclasses import dataclass
+from datetime import datetime
 import psutil
+import structlog
+from concurrent.futures import ThreadPoolExecutor, as_completed
+import threading
 
-# 添加项目根目录到路径
+# 添加项目根目录到 Python 路径
 project_root = Path(__file__).parent.parent
 sys.path.insert(0, str(project_root))
 
+from configs.base import EnvConfig
+
 logger = structlog.get_logger()
+
+
+@dataclass
+class ServiceConfig:
+    """服务配置"""
+    name: str
+    module_path: str
+    port: int
+    dependencies: List[str]
+    startup_timeout: int = 30
+    health_check_endpoint: Optional[str] = None
+    env_vars: Dict[str, str] = None
+    priority: int = 0  # 启动优先级，数字越小优先级越高
 
 
 class ServiceManager:
     """服务管理器"""
     
-    def __init__(self, env: str = "dev"):
+    def __init__(self, env: str = "dev", verbose: bool = False):
         self.env = env
-        self.project_root = project_root
+        self.verbose = verbose
         self.processes: Dict[str, subprocess.Popen] = {}
-        self.running = True
-        
-        # 加载配置
-        config_file = self.project_root / "configs" / f"{env}.yaml"
-        with open(config_file, 'r', encoding='utf-8') as f:
-            self.config = yaml.safe_load(f)
-        
-        # 服务配置
-        self.services = {
-            "clock": {
-                "module": "services.clock.clock_service",
-                "port": self.config['services']['clock']['port'],
-                "description": "权威时钟服务",
-                "priority": 1
-            },
-            "tiger_collector": {
-                "module": "services.data_collectors.tiger.tiger_collector",
-                "port": self.config['services']['tiger_collector']['port'],
-                "description": "Tiger API 数据采集器",
-                "priority": 2
-            },
-            "qlib_online": {
-                "module": "services.qlib_online.qlib_online_service",
-                "port": self.config['services']['qlib_online']['port'],
-                "description": "Qlib 在线推理服务",
-                "priority": 3
-            },
-            "decision_engine": {
-                "module": "services.decision.decision_engine",
-                "port": self.config['services']['decision_engine']['port'],
-                "description": "风控决策引擎",
-                "priority": 4
-            },
-            "tiger_adapter": {
-                "module": "services.execution.tiger_adapter.tiger_adapter",
-                "port": self.config['services']['tiger_adapter']['port'],
-                "description": "Tiger 券商适配器",
-                "priority": 5
-            }
-        }
+        self.services_config = self._init_services_config()
+        self.shutdown_event = threading.Event()
+        self.log_dir = project_root / "logs"
+        self.log_dir.mkdir(exist_ok=True)
         
         # 注册信号处理
         signal.signal(signal.SIGINT, self._signal_handler)
         signal.signal(signal.SIGTERM, self._signal_handler)
         
-        logger.info("Service manager initialized", env=env)
+        logger.info(f"ServiceManager initialized for environment: {env}")
+    
+    def _init_services_config(self) -> Dict[str, ServiceConfig]:
+        """初始化服务配置"""
+        return {
+            "clock": ServiceConfig(
+                name="Clock Service",
+                module_path="services.clock.clock_service",
+                port=8001,
+                dependencies=[],
+                priority=1,
+                health_check_endpoint="http://localhost:8001/health"
+            ),
+            "tiger_collector": ServiceConfig(
+                name="Tiger Collector",
+                module_path="services.data_collectors.tiger.tiger_collector",
+                port=8002,
+                dependencies=["clock"],
+                priority=2,
+                health_check_endpoint="http://localhost:8002/health"
+            ),
+            "qlib_online": ServiceConfig(
+                name="Qlib Online Service",
+                module_path="services.qlib_online.qlib_online_service",
+                port=8003,
+                dependencies=["clock", "tiger_collector"],
+                priority=3,
+                health_check_endpoint="http://localhost:8003/health"
+            ),
+            "decision_engine": ServiceConfig(
+                name="Decision Engine",
+                module_path="services.decision.decision_engine",
+                port=8004,
+                dependencies=["qlib_online"],
+                priority=4,
+                health_check_endpoint="http://localhost:8004/health"
+            ),
+            "tiger_adapter": ServiceConfig(
+                name="Tiger Adapter",
+                module_path="services.execution.tiger_adapter.tiger_adapter",
+                port=8005,
+                dependencies=["decision_engine"],
+                priority=5,
+                health_check_endpoint="http://localhost:8005/health"
+            )
+        }
     
     def _signal_handler(self, signum, frame):
         """信号处理器"""
-        logger.info("Received signal, shutting down services...", signal=signum)
-        self.running = False
-        self.stop_all_services()
+        logger.info(f"Received signal {signum}, initiating graceful shutdown...")
+        self.shutdown_event.set()
+        self.stop_all()
         sys.exit(0)
     
-    def check_dependencies(self) -> bool:
-        """检查依赖服务"""
-        logger.info("Checking dependencies...")
+    def check_prerequisites(self) -> bool:
+        """检查前置条件"""
+        logger.info("Checking prerequisites...")
         
-        # 检查 Kafka
-        try:
-            from kafka import KafkaProducer
-            producer = KafkaProducer(
-                bootstrap_servers=self.config['kafka']['bootstrap_servers'],
-                timeout_ms=5000
-            )
-            producer.close()
-            logger.info("✅ Kafka connection successful")
-        except Exception as e:
-            logger.error("❌ Kafka connection failed", error=str(e))
+        # 检查 Python 版本
+        if sys.version_info < (3, 10):
+            logger.error(f"Python 3.10+ required, current version: {sys.version}")
             return False
         
-        # 检查 ClickHouse
+        # 检查环境配置文件
+        env_file = project_root / ".env"
+        if not env_file.exists():
+            logger.error(".env file not found. Please run 'python init.py' first.")
+            return False
+        
+        # 检查 Kafka 连接
+        if not self._check_kafka():
+            logger.warning("Kafka connection failed. Services may not work properly.")
+            # 继续执行，因为可能是远程 Kafka
+        
+        # 检查 ClickHouse 连接
+        if not self._check_clickhouse():
+            logger.warning("ClickHouse connection failed. Services may not work properly.")
+            # 继续执行，因为可能是远程 ClickHouse
+        
+        logger.info("✅ Prerequisites check completed")
+        return True
+    
+    def _check_kafka(self) -> bool:
+        """检查 Kafka 连接"""
+        try:
+            from kafka import KafkaProducer
+            from dotenv import load_dotenv
+            import os
+            
+            load_dotenv()
+            
+            bootstrap_servers = os.getenv('TRADING_KAFKA_BOOTSTRAP_SERVERS', 'localhost:9092')
+            
+            producer = KafkaProducer(
+                bootstrap_servers=bootstrap_servers,
+                request_timeout_ms=5000,
+                api_version_auto_timeout_ms=5000
+            )
+            producer.close()
+            logger.info(f"✅ Kafka connection successful: {bootstrap_servers}")
+            return True
+        except Exception as e:
+            logger.error(f"❌ Kafka connection failed: {e}")
+            return False
+    
+    def _check_clickhouse(self) -> bool:
+        """检查 ClickHouse 连接"""
         try:
             import requests
-            ch_host = self.config['clickhouse']['host']
-            ch_port = self.config['clickhouse'].get('http_port', 8124)
-            ch_user = self.config['clickhouse']['user']
-            ch_password = self.config['clickhouse']['password']
+            from dotenv import load_dotenv
+            import os
             
+            load_dotenv()
+            
+            host = os.getenv('TRADING_CLICKHOUSE_HOST', 'localhost')
+            port = os.getenv('TRADING_CLICKHOUSE_HTTP_PORT', '8124')
+            user = os.getenv('TRADING_CLICKHOUSE_USER', 'default')
+            password = os.getenv('TRADING_CLICKHOUSE_PASSWORD', '')
+            
+            url = f"http://{host}:{port}"
             response = requests.post(
-                f"http://{ch_host}:{ch_port}",
+                url,
                 data="SELECT 1",
-                auth=(ch_user, ch_password),
+                auth=(user, password) if password else None,
                 timeout=5
             )
             
             if response.status_code == 200:
-                logger.info("✅ ClickHouse connection successful")
+                logger.info(f"✅ ClickHouse connection successful: {host}:{port}")
+                return True
             else:
                 raise Exception(f"HTTP {response.status_code}")
         except Exception as e:
-            logger.error("❌ ClickHouse connection failed", error=str(e))
+            logger.error(f"❌ ClickHouse connection failed: {e}")
             return False
-        
-        return True
     
-    def start_service(self, service_name: str) -> bool:
+    def start_service(self, service_id: str) -> bool:
         """启动单个服务"""
-        if service_name not in self.services:
-            logger.error(f"Unknown service: {service_name}")
+        if service_id not in self.services_config:
+            logger.error(f"Unknown service: {service_id}")
             return False
         
-        if service_name in self.processes:
-            logger.warning(f"Service {service_name} already running")
+        config = self.services_config[service_id]
+        logger.info(f"Starting {config.name}...")
+        
+        # 检查服务是否已经在运行
+        if service_id in self.processes and self.processes[service_id].poll() is None:
+            logger.warning(f"{config.name} is already running")
             return True
         
-        service_config = self.services[service_name]
-        module_path = service_config['module']
+        # 检查依赖服务
+        for dep in config.dependencies:
+            if dep not in self.processes or self.processes[dep].poll() is not None:
+                logger.error(f"{config.name} dependency '{dep}' is not running")
+                return False
         
-        # 构建启动命令
-        python_path = sys.executable
-        cmd = [
-            python_path, "-m", module_path
-        ]
-        
-        # 设置环境变量
+        # 准备环境变量
         env = os.environ.copy()
         env['TRADING_ENV'] = self.env
-        env['PYTHONPATH'] = str(self.project_root)
+        env['SERVICE_NAME'] = service_id
+        env['SERVICE_PORT'] = str(config.port)
+        if config.env_vars:
+            env.update(config.env_vars)
+        
+        # 准备日志文件
+        log_file = self.log_dir / f"{service_id}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.log"
         
         try:
-            logger.info(f"Starting {service_name}...", 
-                       module=module_path,
-                       port=service_config['port'])
+            # 启动服务进程
+            cmd = [
+                sys.executable,
+                "-m",
+                config.module_path,
+                "--env", self.env,
+                "--port", str(config.port)
+            ]
             
-            # 启动进程
-            process = subprocess.Popen(
-                cmd,
-                cwd=self.project_root,
-                env=env,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                universal_newlines=True
-            )
+            if self.verbose:
+                logger.info(f"Executing: {' '.join(cmd)}")
             
-            # 等待一会检查进程是否正常启动
-            time.sleep(2)
+            with open(log_file, 'w') as log_f:
+                process = subprocess.Popen(
+                    cmd,
+                    env=env,
+                    stdout=log_f,
+                    stderr=subprocess.STDOUT,
+                    cwd=str(project_root)
+                )
             
-            if process.poll() is None:
-                self.processes[service_name] = process
-                logger.info(f"✅ {service_name} started successfully", 
-                           pid=process.pid)
-                return True
-            else:
-                # 进程启动失败，获取错误信息
-                stdout, stderr = process.communicate()
-                logger.error(f"❌ {service_name} failed to start",
-                           stdout=stdout[:500],
-                           stderr=stderr[:500])
+            self.processes[service_id] = process
+            
+            # 等待服务启动
+            time.sleep(3)
+            
+            # 检查进程是否还在运行
+            if process.poll() is not None:
+                logger.error(f"{config.name} failed to start. Check logs: {log_file}")
                 return False
-                
+            
+            # 健康检查
+            if config.health_check_endpoint and not self._health_check(config):
+                logger.warning(f"{config.name} started but health check failed")
+                # 继续运行，因为服务可能需要更多时间初始化
+            
+            logger.info(f"✅ {config.name} started successfully (PID: {process.pid})")
+            return True
+            
         except Exception as e:
-            logger.error(f"Failed to start {service_name}", error=str(e))
+            logger.error(f"Failed to start {config.name}: {e}")
             return False
     
-    def stop_service(self, service_name: str) -> bool:
-        """停止单个服务"""
-        if service_name not in self.processes:
-            logger.warning(f"Service {service_name} not running")
+    def _health_check(self, config: ServiceConfig, max_retries: int = 10) -> bool:
+        """服务健康检查"""
+        if not config.health_check_endpoint:
             return True
         
-        process = self.processes[service_name]
+        import requests
+        
+        for i in range(max_retries):
+            try:
+                response = requests.get(config.health_check_endpoint, timeout=2)
+                if response.status_code == 200:
+                    return True
+            except:
+                pass
+            
+            if i < max_retries - 1:
+                time.sleep(2)
+        
+        return False
+    
+    def stop_service(self, service_id: str, timeout: int = 10) -> bool:
+        """停止单个服务"""
+        if service_id not in self.processes:
+            logger.warning(f"Service {service_id} is not running")
+            return True
+        
+        process = self.processes[service_id]
+        if process.poll() is not None:
+            logger.info(f"Service {service_id} already stopped")
+            del self.processes[service_id]
+            return True
+        
+        config = self.services_config[service_id]
+        logger.info(f"Stopping {config.name} (PID: {process.pid})...")
         
         try:
-            logger.info(f"Stopping {service_name}...")
-            
-            # 发送 SIGTERM
+            # 发送 SIGTERM 信号
             process.terminate()
             
-            # 等待进程结束
+            # 等待进程优雅退出
             try:
-                process.wait(timeout=10)
-                logger.info(f"✅ {service_name} stopped gracefully")
+                process.wait(timeout=timeout)
+                logger.info(f"✅ {config.name} stopped gracefully")
             except subprocess.TimeoutExpired:
-                # 强制杀死进程
-                logger.warning(f"Force killing {service_name}...")
+                # 强制终止
+                logger.warning(f"Force killing {config.name}")
                 process.kill()
                 process.wait()
-                logger.info(f"✅ {service_name} killed")
+                logger.info(f"✅ {config.name} force stopped")
             
-            del self.processes[service_name]
+            del self.processes[service_id]
             return True
             
         except Exception as e:
-            logger.error(f"Failed to stop {service_name}", error=str(e))
+            logger.error(f"Failed to stop {config.name}: {e}")
             return False
     
-    def start_services(self, service_names: Optional[List[str]] = None) -> bool:
-        """启动服务"""
-        if service_names is None:
-            service_names = list(self.services.keys())
+    def start_all(self, services: Optional[List[str]] = None) -> bool:
+        """启动所有服务"""
+        logger.info("=" * 50)
+        logger.info("Starting Trading System Services")
+        logger.info("=" * 50)
         
-        # 按优先级排序
-        service_names.sort(key=lambda s: self.services[s]['priority'])
+        # 确定要启动的服务
+        if services:
+            service_list = services
+        else:
+            # 按优先级排序
+            service_list = sorted(
+                self.services_config.keys(),
+                key=lambda x: self.services_config[x].priority
+            )
         
+        # 启动服务
         success_count = 0
-        for service_name in service_names:
-            if self.start_service(service_name):
-                success_count += 1
-                # 服务间启动间隔
-                time.sleep(3)
-            else:
-                logger.error(f"Failed to start {service_name}, stopping...")
-                break
+        failed_services = []
         
-        logger.info(f"Started {success_count}/{len(service_names)} services")
-        return success_count == len(service_names)
+        for service_id in service_list:
+            if self.shutdown_event.is_set():
+                logger.info("Shutdown requested, stopping startup process")
+                break
+            
+            if self.start_service(service_id):
+                success_count += 1
+            else:
+                failed_services.append(service_id)
+                logger.error(f"Failed to start {service_id}, continuing with other services...")
+        
+        # 打印启动结果
+        logger.info("\n" + "=" * 50)
+        logger.info(f"Startup Summary: {success_count}/{len(service_list)} services started")
+        
+        if failed_services:
+            logger.error(f"Failed services: {', '.join(failed_services)}")
+        
+        if success_count == len(service_list):
+            logger.info("✅ All services started successfully!")
+            self._print_service_status()
+            return True
+        else:
+            logger.warning("⚠️ Some services failed to start")
+            return False
     
-    def stop_all_services(self):
+    def stop_all(self) -> bool:
         """停止所有服务"""
         logger.info("Stopping all services...")
         
-        # 按优先级倒序停止
-        service_names = list(self.processes.keys())
-        service_names.sort(key=lambda s: self.services[s]['priority'], reverse=True)
+        # 按优先级逆序停止
+        service_list = sorted(
+            self.processes.keys(),
+            key=lambda x: self.services_config[x].priority,
+            reverse=True
+        )
         
-        for service_name in service_names:
-            self.stop_service(service_name)
+        for service_id in service_list:
+            self.stop_service(service_id)
+        
+        logger.info("✅ All services stopped")
+        return True
     
-    def get_service_status(self) -> Dict[str, Dict]:
-        """获取服务状态"""
-        status = {}
+    def restart_service(self, service_id: str) -> bool:
+        """重启服务"""
+        logger.info(f"Restarting {service_id}...")
         
-        for service_name, service_config in self.services.items():
-            if service_name in self.processes:
-                process = self.processes[service_name]
-                status[service_name] = {
-                    "status": "running" if process.poll() is None else "stopped",
-                    "pid": process.pid,
-                    "port": service_config['port'],
-                    "description": service_config['description']
-                }
+        if self.stop_service(service_id):
+            time.sleep(2)
+            return self.start_service(service_id)
+        
+        return False
+    
+    def _print_service_status(self):
+        """打印服务状态"""
+        logger.info("\nService Status:")
+        logger.info("-" * 40)
+        
+        for service_id, config in self.services_config.items():
+            if service_id in self.processes:
+                process = self.processes[service_id]
+                if process.poll() is None:
+                    status = f"✅ Running (PID: {process.pid})"
+                else:
+                    status = "❌ Stopped"
             else:
-                status[service_name] = {
-                    "status": "stopped",
-                    "pid": None,
-                    "port": service_config['port'],
-                    "description": service_config['description']
-                }
-        
-        return status
+                status = "⭕ Not started"
+            
+            logger.info(f"{config.name:20} {status}")
     
-    def monitor_services(self):
+    def monitor_services(self, interval: int = 5):
         """监控服务状态"""
-        logger.info("Starting service monitoring...")
+        logger.info(f"Starting service monitor (interval: {interval}s)")
         
-        while self.running:
-            try:
-                # 检查每个服务
-                dead_services = []
-                for service_name, process in self.processes.items():
-                    if process.poll() is not None:
-                        logger.error(f"Service {service_name} died", pid=process.pid)
-                        dead_services.append(service_name)
-                
-                # 清理死掉的服务
-                for service_name in dead_services:
-                    del self.processes[service_name]
-                
-                # 打印状态
-                status = self.get_service_status()
-                running_count = sum(1 for s in status.values() if s['status'] == 'running')
-                logger.info(f"Service status: {running_count}/{len(status)} running")
-                
-                time.sleep(30)  # 30秒检查一次
-                
-            except KeyboardInterrupt:
-                break
-            except Exception as e:
-                logger.error("Monitor error", error=str(e))
-                time.sleep(5)
+        while not self.shutdown_event.is_set():
+            dead_services = []
+            
+            for service_id, process in list(self.processes.items()):
+                if process.poll() is not None:
+                    config = self.services_config[service_id]
+                    logger.error(f"{config.name} crashed (exit code: {process.returncode})")
+                    dead_services.append(service_id)
+            
+            # 自动重启崩溃的服务
+            for service_id in dead_services:
+                del self.processes[service_id]
+                logger.info(f"Auto-restarting {service_id}...")
+                self.start_service(service_id)
+            
+            time.sleep(interval)
+    
+    def tail_logs(self, service_id: str, lines: int = 50):
+        """查看服务日志"""
+        log_files = list(self.log_dir.glob(f"{service_id}_*.log"))
+        if not log_files:
+            logger.error(f"No log files found for {service_id}")
+            return
+        
+        # 获取最新的日志文件
+        latest_log = max(log_files, key=lambda f: f.stat().st_mtime)
+        
+        # 使用 tail 命令显示日志
+        subprocess.run(["tail", "-n", str(lines), str(latest_log)])
 
 
 def main():
@@ -313,28 +464,45 @@ def main():
         "--env",
         choices=["dev", "paper", "live"],
         default="dev",
-        help="Environment (default: dev)"
+        help="Environment to run services (default: dev)"
     )
     parser.add_argument(
         "--services",
-        type=str,
-        help="Comma-separated list of services to start (default: all)"
+        nargs="+",
+        help="Specific services to start (default: all)"
     )
     parser.add_argument(
         "--action",
-        choices=["start", "stop", "restart", "status"],
+        choices=["start", "stop", "restart", "status", "monitor", "logs"],
         default="start",
         help="Action to perform (default: start)"
     )
     parser.add_argument(
-        "--monitor",
+        "--service",
+        help="Specific service for restart/logs action"
+    )
+    parser.add_argument(
+        "--monitor-interval",
+        type=int,
+        default=5,
+        help="Monitor interval in seconds (default: 5)"
+    )
+    parser.add_argument(
+        "--verbose",
         action="store_true",
-        help="Monitor services after starting"
+        help="Enable verbose output"
     )
     
     args = parser.parse_args()
     
     # 配置日志
+    log_level = "DEBUG" if args.verbose else "INFO"
+    import logging
+    logging.basicConfig(
+        level=getattr(logging, log_level),
+        format='%(asctime)s [%(levelname)s] %(message)s'
+    )
+    
     structlog.configure(
         processors=[
             structlog.stdlib.filter_by_level,
@@ -352,59 +520,62 @@ def main():
     )
     
     # 创建服务管理器
-    manager = ServiceManager(args.env)
+    manager = ServiceManager(env=args.env, verbose=args.verbose)
     
-    # 解析服务列表
-    service_names = None
-    if args.services:
-        service_names = [s.strip() for s in args.services.split(',')]
+    # 执行操作
+    if args.action == "start":
+        if not manager.check_prerequisites():
+            logger.error("Prerequisites check failed")
+            sys.exit(1)
+        
+        if manager.start_all(services=args.services):
+            logger.info("\n✅ System ready for trading!")
+            logger.info("Press Ctrl+C to stop all services")
+            
+            # 启动监控线程
+            monitor_thread = threading.Thread(
+                target=manager.monitor_services,
+                args=(args.monitor_interval,),
+                daemon=True
+            )
+            monitor_thread.start()
+            
+            # 等待退出信号
+            try:
+                while not manager.shutdown_event.is_set():
+                    time.sleep(1)
+            except KeyboardInterrupt:
+                pass
+        else:
+            sys.exit(1)
     
-    try:
-        if args.action == "start":
-            logger.info("=" * 50)
-            logger.info(f"Starting Trading System - Environment: {args.env}")
-            logger.info("=" * 50)
-            
-            # 检查依赖
-            if not manager.check_dependencies():
-                logger.error("Dependencies check failed")
-                sys.exit(1)
-            
-            # 启动服务
-            if manager.start_services(service_names):
-                logger.info("All services started successfully!")
-                
-                if args.monitor:
-                    manager.monitor_services()
-                else:
-                    try:
-                        while True:
-                            time.sleep(1)
-                    except KeyboardInterrupt:
-                        pass
-            else:
-                logger.error("Failed to start services")
-                sys.exit(1)
-        
-        elif args.action == "stop":
-            manager.stop_all_services()
-        
-        elif args.action == "status":
-            status = manager.get_service_status()
-            print("\nService Status:")
-            print("-" * 80)
-            for name, info in status.items():
-                status_icon = "🟢" if info['status'] == 'running' else "🔴"
-                print(f"{status_icon} {name:<20} {info['status']:<10} "
-                      f"PID: {info['pid'] or 'N/A':<8} Port: {info['port']}")
-            print("-" * 80)
-        
-    except KeyboardInterrupt:
-        logger.info("Interrupted by user")
-    finally:
-        manager.stop_all_services()
+    elif args.action == "stop":
+        manager.stop_all()
+    
+    elif args.action == "restart":
+        if args.service:
+            manager.restart_service(args.service)
+        else:
+            manager.stop_all()
+            time.sleep(2)
+            manager.start_all(services=args.services)
+    
+    elif args.action == "status":
+        manager._print_service_status()
+    
+    elif args.action == "monitor":
+        manager.monitor_services(interval=args.monitor_interval)
+    
+    elif args.action == "logs":
+        if not args.service:
+            logger.error("Please specify a service with --service")
+            sys.exit(1)
+        manager.tail_logs(args.service)
+    
+    else:
+        logger.error(f"Unknown action: {args.action}")
+        sys.exit(1)
 
 
 if __name__ == "__main__":
     main()
-

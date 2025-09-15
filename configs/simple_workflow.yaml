@@ -1,0 +1,50 @@
+
+qlib_init:
+    provider_uri: "data/qlib_data_us_1d_latest"
+    region: us
+market: &market us
+benchmark: &benchmark ^gspc
+data_handler_config: &data_handler_config
+    start_time: 2020-01-01
+    end_time: 2020-12-31
+    fit_start_time: 2020-01-01
+    fit_end_time: 2020-10-31
+    instruments: &instruments us_1000
+    infer_processors:
+        - class: RobustZScoreNorm
+          kwargs:
+              clip_outlier: true
+        - class: Fillna
+          kwargs:
+              fill_value: 0
+    learn_processors:
+        - class: DropnaLabel
+        - class: CSRankNorm
+    label: ["Ref($close, -2) / Ref($close, -1) - 1"]
+
+task:
+    model:
+        class: LGBModel
+        module_path: qlib.contrib.model.gbdt
+        kwargs:
+            loss: mse
+            colsample_bytree: 0.8879
+            learning_rate: 0.0421
+            subsample: 0.8789
+            lambda_l1: 205.6999
+            lambda_l2: 580.9768
+            max_depth: 8
+            num_leaves: 210
+            num_threads: 20
+    dataset:
+        class: DatasetH
+        module_path: qlib.data.dataset
+        kwargs:
+            handler:
+                class: Alpha158
+                module_path: qlib.contrib.data.handler
+                kwargs: *data_handler_config
+            segments:
+                train: [2020-01-01, 2020-08-31]
+                valid: [2020-09-01, 2020-10-31]
+                test: [2020-11-01, 2020-12-31]

@@ -61,7 +61,7 @@ python scripts/start_services.py --action stop
         ClickHouse 存储              风控决策 → 订单执行
 ```
 
-详细架构请参考 [技术架构文档](docs/ARCHITECTURE.md)
+详细架构请参考 [系统架构与实施状态](docs/SYSTEM_STATUS.md)
 
 ## 🏗️ 项目结构
 
@@ -294,10 +294,8 @@ results = run_backtest(
 
 ## 📚 文档链接
 
-- [技术架构](docs/ARCHITECTURE.md)
-- [API 文档](docs/API.md)
-- [部署指南](docs/DEPLOYMENT.md)
-- [运维手册](docs/OPERATIONS.md)
+- [系统架构与实施状态](docs/SYSTEM_STATUS.md) ⭐ **核心文档**
+- [完整运行指南](运行指南.md)
 
 ## 🤝 贡献指南
 

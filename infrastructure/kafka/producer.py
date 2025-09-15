@@ -29,10 +29,8 @@ class AsyncProducer:
                 self.producer = AIOKafkaProducer(
                     bootstrap_servers=self.config.env.kafka_bootstrap_servers,
                     value_serializer=lambda v: orjson.dumps(v),
-                    compression_type='snappy',
                     acks='all',
-                    enable_idempotence=True,
-                    max_in_flight_requests_per_connection=5
+                    enable_idempotence=True
                 )
                 await self.producer.start()
                 logger.info("Kafka producer started", 

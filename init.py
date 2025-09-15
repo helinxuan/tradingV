@@ -212,9 +212,19 @@ class SystemInitializer:
             # 解析DDL语句
             import re
             statements = []
-            for stmt in re.split(r';\\s*$', ddl_content, flags=re.MULTILINE):
+            # 先去除注释行
+            lines = []
+            for line in ddl_content.split('\n'):
+                line = line.strip()
+                if line and not line.startswith('--'):
+                    lines.append(line)
+            
+            clean_content = ' '.join(lines)
+            
+            # 按分号分割语句
+            for stmt in clean_content.split(';'):
                 stmt = stmt.strip()
-                if stmt and not stmt.startswith('--') and len(stmt) > 10:
+                if stmt and len(stmt) > 20 and ('CREATE' in stmt.upper() or 'ALTER' in stmt.upper()):
                     statements.append(stmt + ';')
             
             logger.info(f"执行 {len(statements)} 条DDL语句...")

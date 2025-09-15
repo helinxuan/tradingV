@@ -87,3 +87,14 @@ htmlcov/
 .mypy_cache/
 .dmypy.json
 dmypy.json
+
+# MLflow tracking
+mlruns/
+mlflow.db
+
+# Test files
+test_*.py
+*_test.py
+
+# Temporary documentation
+*_SUCCESS.md

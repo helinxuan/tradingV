@@ -5,14 +5,29 @@
 ## 🚀 快速开始
 
 ### 环境要求
-- Python 3.10+
+- Python 3.9.10 (推荐使用虚拟环境)
 - Kafka 3.6+ (KRaft 模式)
 - ClickHouse 23.8+
 - Tiger Trade API 账户
 
 ### 安装依赖
+
+**推荐使用虚拟环境安装：**
 ```bash
+# 创建虚拟环境（确保使用 Python 3.9.10）
+python -m venv venv
+
+# 激活虚拟环境
+# Windows:
+venv\Scripts\activate
+# Linux/macOS:
+source venv/bin/activate
+
+# 安装依赖
 pip install -r requirements.txt
+
+# 或者使用开发模式安装（推荐）
+pip install -e .
 ```
 
 ### 初始化系统

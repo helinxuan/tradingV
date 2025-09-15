@@ -4,6 +4,8 @@ clickhouse:
   password: '123456'
   port: 9000
   user: default
+# 环境配置 - 开发环境
+# Python 版本要求: 3.9.10
 env: dev
 kafka:
   bootstrap_servers: 192.168.0.3:9092

@@ -1,4 +1,12 @@
-"""基础配置定义"""
+"""
+基础配置定义
+
+环境要求:
+- Python 3.9.10 (推荐)
+- Kafka 3.6+ (KRaft 模式)
+- ClickHouse 23.8+
+- Tiger Trade API 账户
+"""
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Dict, List, Optional, Any

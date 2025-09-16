@@ -57,12 +57,23 @@ logs/
 *.h5
 *.hdf5
 
-# Model files
-models/*.pkl
-models/*.joblib
-models/*.bin
-models/*.pt
-models/*.pth
+# Model files - all formats and directories
+models/**/*.pkl
+models/**/*.joblib
+models/**/*.bin
+models/**/*.pt
+models/**/*.pth
+models/**/*.h5
+models/**/*.hdf5
+models/**/*.onnx
+models/**/*.tflite
+models/**/*.pb
+models/**/v*/
+models/**/version_*/
+models/**/checkpoint_*/
+models/**/*.json
+models/**/*.yaml
+models/**/*.yml
 
 # Temporary files
 tmp/

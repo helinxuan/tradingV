@@ -56,7 +56,7 @@ class EnvConfig(BaseSettings):
 class KafkaTopics:
     """Kafka Topic 定义"""
     # 核心 Topics
-    clock: str = "clock.v1"
+    clock: str = "clock.{env}.v1"
     market: str = "market.{env}.v1"
     features: str = "features.{env}.v1"
     signals: str = "signals.{env}.v1.{strategy}"

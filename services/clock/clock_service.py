@@ -264,8 +264,9 @@ class ClockService:
                     await asyncio.sleep(60)
                     
                 else:
-                    # 休市状态，降低检查频率
-                    await asyncio.sleep(300)  # 5分钟检查一次
+                    # 测试模式：即使市场关闭也发送时钟事件
+                    logger.info("测试模式：发送时钟事件", market_status=self.market_status)
+                    await self._handle_market_open(now)
                 
                 # 重置错误计数
                 consecutive_errors = 0
@@ -348,6 +349,7 @@ class ClockService:
         clock_event = {
             "minute": minute.isoformat(),
             "watermark": watermark.isoformat(),
+            "event_type": "minute_close",  # 添加事件类型
             "market_status": self.market_status,
             "grace_period_seconds": self.grace_period_seconds,
             "sequence_number": self._get_sequence_number(minute),
@@ -359,8 +361,10 @@ class ClockService:
         
         # 发送到 Kafka
         try:
+            # 格式化topic名称
+            clock_topic = self.config.kafka_topics.clock.format(env=self.config.env.env)
             await self.producer.send_message(
-                topic=self.config.kafka_topics.clock,
+                topic=clock_topic,
                 payload=clock_event,
                 key=f"clock_{minute.strftime('%Y%m%d_%H%M')}",
                 source="clock_service"

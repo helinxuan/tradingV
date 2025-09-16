@@ -1,0 +1,38 @@
+{
+  "features": [
+    "returns_1",
+    "returns_5",
+    "returns_20",
+    "ma_5",
+    "ma_20",
+    "ma_ratio",
+    "volume_ratio",
+    "vwap_ratio",
+    "volatility",
+    "rsi"
+  ],
+  "expressions": {
+    "returns_1": "Ref($close, 0) / Ref($close, 1) - 1",
+    "returns_5": "Ref($close, 0) / Ref($close, 5) - 1",
+    "returns_20": "Ref($close, 0) / Ref($close, 20) - 1",
+    "ma_5": "Mean($close, 5)",
+    "ma_20": "Mean($close, 20)",
+    "ma_ratio": "Mean($close, 5) / Mean($close, 20) - 1",
+    "volume_ratio": "$volume / Mean($volume, 20)",
+    "vwap_ratio": "$vwap / $close - 1",
+    "volatility": "Std(Ref($close, 0) / Ref($close, 1) - 1, 20)",
+    "rsi": "RSI($close, 14) / 100 - 0.5"
+  },
+  "order": [
+    "returns_1",
+    "returns_5",
+    "returns_20",
+    "ma_5",
+    "ma_20",
+    "ma_ratio",
+    "volume_ratio",
+    "vwap_ratio",
+    "volatility",
+    "rsi"
+  ]
+}

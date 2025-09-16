@@ -1,0 +1,14 @@
+warning: in the working copy of 'configs/base.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'scripts/start_services.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'services/clock/clock_service.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'services/data_collectors/mock/mock_data_generator.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'services/qlib_online/qlib_online_service.py', LF will be replaced by CRLF the next time Git touches it
+configs/base.py
+models/momentum/main_model.pkl
+models/momentum/model_config.json
+models/momentum/trend_model.pkl
+models/momentum/volume_model.pkl
+scripts/start_services.py
+services/clock/clock_service.py
+services/data_collectors/mock/mock_data_generator.py
+services/qlib_online/qlib_online_service.py

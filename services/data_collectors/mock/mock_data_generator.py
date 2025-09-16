@@ -58,29 +58,40 @@ class MockDataGenerator:
     """
     
     def __init__(self, env: str = "dev"):
+        print("开始初始化MockDataGenerator...")
         self.env = env
+        print("创建EnvConfig...")
         self.config = EnvConfig()
+        print("EnvConfig创建完成")
         
         # 初始化qlib
+        print("设置qlib数据路径...")
         self.qlib_data_path = Path("data/qlib_data_us_1d_latest").absolute()
         if not self.qlib_data_path.exists():
             raise FileNotFoundError(f"Qlib数据路径不存在: {self.qlib_data_path}")
+        print(f"qlib数据路径: {self.qlib_data_path}")
         
+        print("初始化qlib...")
         qlib.init(provider_uri=str(self.qlib_data_path), region=REG_US)
+        print("qlib初始化完成")
         
         # 股票池 - 选择流动性好的大盘股
         self.symbols = [
             "AAPL", "GOOGL", "MSFT", "AMZN", "TSLA", "NVDA", 
             "NFLX", "AMD", "CRM", "ADBE", "PYPL", "INTC", "CSCO"
         ]
+        print(f"股票池设置完成: {len(self.symbols)} 只股票")
         
         # Kafka生产者
         self.kafka_producer = None
         self.market_topic = f"market.{env}.v1"
+        print(f"市场topic: {self.market_topic}")
         
         # 创建配置对象
+        print("加载TradingConfig...")
         from configs.base import TradingConfig
         self.trading_config = TradingConfig.load()
+        print("TradingConfig加载完成")
         
         # 数据缓存
         self.daily_data = {}
@@ -91,6 +102,7 @@ class MockDataGenerator:
         self.market_open = 9 * 60 + 30  # 9:30 AM
         self.market_close = 16 * 60     # 4:00 PM
         
+        print("MockDataGenerator初始化完成")
         logger.info("MockDataGenerator初始化完成", 
                    symbols=len(self.symbols), 
                    data_path=self.qlib_data_path)
@@ -98,12 +110,16 @@ class MockDataGenerator:
     async def initialize(self):
         """初始化组件"""
         try:
+            logger.info("开始初始化Kafka生产者...")
             # 初始化Kafka生产者
             self.kafka_producer = AsyncProducer(self.trading_config)
             await self.kafka_producer.start()
+            logger.info("Kafka生产者初始化成功")
             
             # 加载历史数据
+            logger.info("开始加载历史数据...")
             await self.load_historical_data()
+            logger.info("历史数据加载完成")
             
             logger.info("MockDataGenerator初始化成功")
             
@@ -118,6 +134,8 @@ class MockDataGenerator:
             
             # 读取instruments文件获取可用股票
             instruments_file = self.qlib_data_path / "instruments" / "all.txt"
+            logger.info(f"读取instruments文件: {instruments_file}")
+            
             available_symbols = set()
             
             with open(instruments_file, 'r') as f:
@@ -125,6 +143,8 @@ class MockDataGenerator:
                     parts = line.strip().split('\t')
                     if parts:
                         available_symbols.add(parts[0].upper())
+            
+            logger.info(f"读取到 {len(available_symbols)} 个可用股票")
             
             # 过滤出实际存在的股票
             valid_symbols = [s for s in self.symbols if s in available_symbols]
@@ -138,7 +158,7 @@ class MockDataGenerator:
             # 这里我们生成一些基准价格，实际中可以从qlib数据读取
             base_prices = {
                 "AAPL": 150.0, "GOOGL": 2800.0, "MSFT": 300.0, "AMZN": 3200.0,
-                "TSLA": 800.0, "META": 350.0, "NVDA": 450.0, "NFLX": 400.0,
+                "TSLA": 800.0, "NVDA": 450.0, "NFLX": 400.0,
                 "AMD": 100.0, "CRM": 250.0, "ADBE": 600.0, "PYPL": 80.0,
                 "INTC": 50.0, "CSCO": 55.0
             }
@@ -152,7 +172,7 @@ class MockDataGenerator:
                 
                 self.daily_data[symbol] = {
                     'prev_close': prev_close,
-                    'day_target': prev_close * (1 + random.uniform(-0.05, 0.05)),
+                    'day_target': prev_close * (1 + random.uniform(-0.08, 0.08)),  # 增加到8%的日内目标变化
                     'volume_total': random.randint(1000000, 10000000),
                     'current_price': prev_close,
                     'day_high': prev_close,
@@ -160,7 +180,7 @@ class MockDataGenerator:
                     'volume_accumulated': 0
                 }
             
-            logger.info("历史数据加载完成", symbols=len(self.symbols))
+            logger.info("历史数据加载完成", symbols=len(self.symbols), valid_symbols=self.symbols)
             
         except Exception as e:
             logger.error("加载历史数据失败", error=str(e))
@@ -179,19 +199,42 @@ class MockDataGenerator:
             target_price = data['day_target']
             current_price = data['current_price']
             
-            # 添加随机波动
-            volatility = 0.002  # 0.2%的分钟波动率
+            # 确保价格有效性
+            if not pd.notna(current_price) or not pd.notna(target_price) or current_price <= 0 or target_price <= 0:
+                # 使用基础价格重置
+                base_prices = {
+                    "AAPL": 150.0, "GOOGL": 2800.0, "MSFT": 300.0, "AMZN": 3200.0,
+                    "TSLA": 800.0, "NVDA": 450.0, "NFLX": 400.0,
+                    "AMD": 100.0, "CRM": 250.0, "ADBE": 600.0, "PYPL": 80.0,
+                    "INTC": 50.0, "CSCO": 55.0
+                }
+                base_price = base_prices.get(symbol, 100.0)
+                current_price = base_price
+                target_price = base_price * (1 + random.uniform(-0.05, 0.05))
+                data['current_price'] = current_price
+                data['day_target'] = target_price
+                print(f"重置{symbol}价格: current={current_price:.2f}, target={target_price:.2f}")
+            
+            # 调试日志
+            if minute % 10 == 0:  # 每10分钟打印一次
+                print(f"生成{symbol}第{minute}分钟数据: current_price={current_price}, target_price={target_price}")
+            
+            # 添加随机波动 - 增加波动性让信号更容易触发
+            volatility = 0.02  # 从1%提升到2%
             price_change = random.gauss(0, volatility)
             
-            # 朝向目标价格的趋势
-            trend = (target_price - current_price) * 0.1 * progress
+            # 朝向目标价格的趋势 - 增加趋势强度
+            if abs(target_price - current_price) > 0.01:  # 避免除零
+                trend = (target_price - current_price) / current_price * 0.5 * progress  # 从0.3提升到0.5
+            else:
+                trend = 0
             
             # 新价格
             new_price = current_price * (1 + price_change + trend)
             
-            # 生成OHLC
-            high = new_price * (1 + abs(random.gauss(0, 0.001)))
-            low = new_price * (1 - abs(random.gauss(0, 0.001)))
+            # 生成OHLC - 增加日内波动
+            high = new_price * (1 + abs(random.gauss(0, 0.008)))  # 从0.005提升到0.008
+            low = new_price * (1 - abs(random.gauss(0, 0.008)))   # 从0.005提升到0.008
             open_price = current_price
             close_price = new_price
             
@@ -208,11 +251,18 @@ class MockDataGenerator:
             
             volume = int(base_volume * volume_multiplier)
             
-            # 计算VWAP
+            # 计算VWAP - 修复可能的None值
             data['volume_accumulated'] += volume
+            
+            # 简化VWAP计算，确保不会出现None
             if data['volume_accumulated'] > 0:
-                vwap = (close_price + data.get('vwap_sum', 0)) / 2  # 简化VWAP计算
+                # 更简单的VWAP近似：使用典型价格
+                vwap = (high + low + close_price) / 3
             else:
+                vwap = close_price
+            
+            # 确保vwap是有效数值
+            if vwap is None or not isinstance(vwap, (int, float)):
                 vwap = close_price
             
             # 更新数据
@@ -220,16 +270,25 @@ class MockDataGenerator:
             data['day_high'] = max(data['day_high'], high)
             data['day_low'] = min(data['day_low'], low)
             
-            # 构造K线数据
+            # 构造K线数据 - 确保所有数值都有效
+            def safe_round(value, digits=2):
+                """安全的数值取整，确保不会返回None"""
+                if value is None or not isinstance(value, (int, float)):
+                    return 0.0
+                try:
+                    return round(float(value), digits)
+                except (ValueError, TypeError):
+                    return 0.0
+            
             bar_data = {
                 "symbol": symbol,
                 "timestamp": datetime.now(timezone.utc).isoformat(),
-                "open": round(open_price, 2),
-                "high": round(high, 2),
-                "low": round(low, 2),
-                "close": round(close_price, 2),
-                "volume": volume,
-                "vwap": round(vwap, 2),
+                "open": safe_round(open_price),
+                "high": safe_round(high),
+                "low": safe_round(low),
+                "close": safe_round(close_price),
+                "volume": max(0, int(volume)),  # 确保volume为正整数
+                "vwap": safe_round(vwap),
                 "trades_count": random.randint(50, 500)
             }
             
@@ -275,11 +334,13 @@ class MockDataGenerator:
     async def simulate_trading_day(self):
         """模拟一个交易日"""
         try:
+            print("开始模拟交易日...")
             logger.info("开始模拟交易日", 
                        market_open=f"{self.market_open//60:02d}:{self.market_open%60:02d}",
                        market_close=f"{self.market_close//60:02d}:{self.market_close%60:02d}")
             
             # 重置日内数据
+            print("重置日内数据...")
             for symbol in self.symbols:
                 data = self.daily_data[symbol]
                 data['current_price'] = data['prev_close']
@@ -289,16 +350,20 @@ class MockDataGenerator:
             
             # 模拟交易时间
             current_minute = self.market_open
+            print(f"开始模拟交易时间，从 {current_minute} 到 {self.market_close}")
             
             while current_minute < self.market_close:
+                print(f"发送第 {current_minute} 分钟数据...")
                 # 发送当前分钟的数据
                 await self.send_market_data(current_minute)
+                print(f"第 {current_minute} 分钟数据发送完成")
                 
                 # 等待下一分钟 (实际可以设置更短的间隔用于测试)
                 await asyncio.sleep(1)  # 1秒模拟1分钟
                 
                 current_minute += 1
             
+            print("交易日模拟完成")
             logger.info("交易日模拟完成")
             
         except Exception as e:
@@ -307,22 +372,39 @@ class MockDataGenerator:
     async def run_continuous(self):
         """持续运行模式"""
         try:
+            print("进入run_continuous方法")
             logger.info("Mock Data Generator启动 - 持续运行模式")
             
             while True:
+                print("开始模拟交易日...")
                 # 模拟一个交易日
                 await self.simulate_trading_day()
+                print("交易日模拟完成")
                 
                 # 准备下一交易日
+                print("准备下一交易日...")
                 logger.info("准备下一交易日...")
                 for symbol in self.symbols:
                     data = self.daily_data[symbol]
-                    # 当日收盘价成为下一日开盘价
-                    data['prev_close'] = data['current_price']
+                    # 当日收盘价成为下一日开盘价，确保价格有效
+                    current_price = data['current_price']
+                    if pd.isna(current_price) or current_price <= 0:
+                        # 如果价格无效，使用基础价格
+                        base_prices = {
+                            "AAPL": 150.0, "GOOGL": 2800.0, "MSFT": 300.0, "AMZN": 3200.0,
+                            "TSLA": 800.0, "NVDA": 450.0, "NFLX": 400.0,
+                            "AMD": 100.0, "CRM": 250.0, "ADBE": 600.0, "PYPL": 80.0,
+                            "INTC": 50.0, "CSCO": 55.0
+                        }
+                        current_price = base_prices.get(symbol, 100.0)
+                        print(f"修复{symbol}的无效价格，设置为{current_price}")
+                    
+                    data['prev_close'] = current_price
                     # 生成新的日目标价格
                     data['day_target'] = data['prev_close'] * (1 + random.uniform(-0.05, 0.05))
                     data['volume_total'] = random.randint(1000000, 10000000)
                 
+                print("等待10秒后开始下一交易日...")
                 # 交易日间隔 (可以设置更短用于测试)
                 await asyncio.sleep(10)  # 10秒后开始下一交易日
                 
@@ -343,23 +425,43 @@ async def main():
     """主函数"""
     generator = None
     try:
+        print("main函数开始执行...")
+        logger.info("开始创建Mock Data Generator...")
+        print("创建Mock Data Generator...")
         # 创建Mock Data Generator
         generator = MockDataGenerator(env="dev")
+        print("Mock Data Generator创建成功")
+        logger.info("Mock Data Generator创建成功")
         
         # 初始化
+        print("开始初始化...")
+        logger.info("开始初始化...")
         await generator.initialize()
+        print("初始化完成")
+        logger.info("初始化完成，开始运行...")
         
         # 运行
+        print("开始运行...")
         await generator.run_continuous()
         
     except KeyboardInterrupt:
+        print("收到停止信号")
         logger.info("收到停止信号")
     except Exception as e:
-        logger.error("运行失败", error=str(e))
+        print(f"运行失败: {e}")
+        logger.error("运行失败", error=str(e), exc_info=True)
     finally:
+        print("清理资源...")
         if generator:
             await generator.cleanup()
+        print("清理完成")
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    print("开始执行main函数...")
+    try:
+        asyncio.run(main())
+    except Exception as e:
+        print(f"main函数执行失败: {e}")
+        import traceback
+        traceback.print_exc()

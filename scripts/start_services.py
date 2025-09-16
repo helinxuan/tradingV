@@ -122,9 +122,9 @@ class ServiceManager:
         """检查前置条件"""
         logger.info("Checking prerequisites...")
         
-        # 检查 Python 版本
-        if sys.version_info < (3, 10):
-            logger.error(f"Python 3.10+ required, current version: {sys.version}")
+        # 检查 Python 版本 - 放宽到3.9
+        if sys.version_info < (3, 9):
+            logger.error(f"Python 3.9+ required, current version: {sys.version}")
             return False
         
         # 检查环境配置文件

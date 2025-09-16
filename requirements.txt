@@ -9,6 +9,10 @@ numpy
 pytz==2023.3
 python-dateutil==2.8.2
 
+# Qlib机器学习依赖
+catboost>=1.2.0
+torch>=2.0.0
+
 # 配置管理
 pydantic==2.5.3
 pydantic-settings==2.1.0

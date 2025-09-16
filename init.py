@@ -409,8 +409,8 @@ Next Steps:
    - Kafka: kafka-topics.sh --list --bootstrap-server localhost:9094
    - ClickHouse: clickhouse-client -q "SELECT * FROM system.tables WHERE database='trading'"
 
-5. Run backtest:
-   python research/qlib_offline/train.py
+5. Run offline training:
+   python research/offline/train_and_export.py
 
 For more information, see docs/ARCHITECTURE.md
 """

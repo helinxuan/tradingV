@@ -36,17 +36,32 @@ async def monitor_signals():
             signal_count += 1
             signal_data = message.value
             
+            # 提取实际的信号数据（在payload字段中）
+            actual_signal = signal_data.get('payload', signal_data)
+            
             print(f"\n🚨 信号 #{signal_count} | {datetime.now().strftime('%H:%M:%S')}")
-            print(f"📊 符号: {signal_data.get('symbol', 'N/A')}")
-            print(f"🎯 分数: {signal_data.get('score', 'N/A'):.6f}")
-            print(f"📈 方向: {signal_data.get('direction', 'N/A')}")
-            print(f"⚖️ 强度: {signal_data.get('strength', 'N/A')}")
+            print(f"📊 符号: {actual_signal.get('symbol', 'N/A')}")
+            score = actual_signal.get('score', 'N/A')
+            print(f"🎯 分数: {score:.6f}" if isinstance(score, (int, float)) else f"🎯 分数: {score}")
+            # 适配Alpha158服务的字段名
+            direction = actual_signal.get('signal_type') or actual_signal.get('direction', 'N/A')
+            print(f"📈 方向: {direction}")
+            strength = actual_signal.get('strength', 'N/A')
+            print(f"⚖️ 强度: {strength:.4f}" if isinstance(strength, (int, float)) else f"⚖️ 强度: {strength}")
+            
+            # 显示Alpha158特有信息
+            if 'model_version' in actual_signal:
+                print(f"🤖 模型版本: {actual_signal['model_version']}")
+            if 'feature_count' in actual_signal:
+                print(f"📊 特征维度: {actual_signal['feature_count']}")
+            if 'timestamp' in actual_signal:
+                print(f"⏰ 时间戳: {actual_signal['timestamp']}")
             
             # 显示模型预测详情
             if 'predictions' in signal_data:
                 print("🤖 模型预测:")
                 for model_name, pred in signal_data['predictions'].items():
-                    print(f"   {model_name}: {pred:.6f}")
+                    print(f"   {model_name}: {pred:.6f}" if isinstance(pred, (int, float)) else f"   {model_name}: {pred}")
             
             # 显示特征信息
             if 'features' in signal_data:

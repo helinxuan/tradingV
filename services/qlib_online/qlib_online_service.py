@@ -477,31 +477,22 @@ class QlibOnlineService:
         return signals
     
     async def _calculate_features(self, symbol: str, minute: datetime) -> Optional[pd.DataFrame]:
-        """计算特征"""
+        """计算特征 - 当前使用6个核心特征"""
         if symbol not in self.feature_cache:
             return None
         
         df = self.feature_cache[symbol].copy()
         
-        if len(df) < 5:  # 需要至少5个数据点（降低要求用于测试）
+        if len(df) < 5:  # 需要至少5个数据点
             logger.debug(f"📊 Insufficient data for {symbol}: {len(df)} rows (need ≥5)")
             return None
         
         logger.debug(f"📈 Calculating features for {symbol} with {len(df)} data points")
         
         try:
-            # 使用统一的特征配置
-            if self.feature_config and 'order' in self.feature_config:
-                feature_order = self.feature_config['order']
-            else:
-                # 回退到默认特征顺序
-                from features.expressions import FEATURE_ORDER
-                feature_order = FEATURE_ORDER
-            
-            logger.debug(f"📊 使用特征顺序: {feature_order}")
-            
-            # 计算技术指标特征
-            features = pd.Series(dtype=float, index=feature_order)
+            # 使用当前工作的6个特征
+            feature_names = ['returns_1', 'returns_5', 'returns_20', 'ma_5', 'ma_20', 'ma_ratio']
+            features = pd.Series(dtype=float, index=feature_names)
             
             # 价格特征
             returns = df['close'].pct_change()

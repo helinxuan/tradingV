@@ -69,16 +69,19 @@ python scripts/start_services.py --action stop
 tradingV/
 ├── services/           # 核心服务
 │   ├── clock/         # 权威时钟服务
-│   ├── data_collectors/   # 数据采集
-│   ├── qlib_online/   # 在线推理
-│   ├── decision/      # 风控决策
-│   └── execution/     # 订单执行
+│   ├── data_collectors/   # 数据采集 (mock/tiger)
+│   ├── qlib_online/   # Qlib在线推理服务 (Alpha158)
+│   ├── decision/      # 风控决策引擎
+│   └── execution/     # 订单执行服务
 ├── infrastructure/    # 基础设施
-│   ├── kafka/        # 消息总线
-│   └── clickhouse/   # 时序存储
-├── research/         # 研究回测
+│   ├── kafka/        # 消息总线组件
+│   └── clickhouse/   # 时序数据存储
+├── research/         # 研究和训练
+│   └── offline/      # 离线模型训练 (Qlib Alpha158)
+├── features/         # 特征工程 (Alpha158标准)
 ├── configs/          # 配置管理
-└── scripts/          # 运维脚本
+├── scripts/          # 运维脚本
+└── docs/            # 文档说明
 ```
 
 ## 🛠️ 核心组件

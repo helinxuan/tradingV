@@ -11,14 +11,22 @@ def create_tiger_client_config(env_config: Optional[EnvConfig] = None) -> TigerO
     """
     创建 Tiger Open API 客户端配置
     
-    使用方式1（配置文件方式）：自动读取 tiger_openapi_token.properties
+    按照老虎开放平台文档使用配置文件方式
     """
     if env_config is None:
         env_config = EnvConfig()
     
     try:
-        # 使用配置文件方式，推荐方式
-        client_config = TigerOpenClientConfig(props_path=env_config.tiger_config_props_path)
+        # 使用配置文件方式，推荐方式 - 按照老虎开放平台文档
+        # 配置文件路径指向包含 tiger_openapi_token.properties 的目录
+        props_path = env_config.tiger_config_props_path
+        
+        import structlog
+        logger = structlog.get_logger()
+        logger.info(f"Loading Tiger config from: {props_path}")
+        
+        # 创建客户端配置，指定props_path参数
+        client_config = TigerOpenClientConfig(props_path=props_path)
         
         # 设置语言为中文
         client_config.language = Language.zh_CN
@@ -35,28 +43,14 @@ def create_tiger_client_config(env_config: Optional[EnvConfig] = None) -> TigerO
             import logging
             client_config.log_level = logging.DEBUG
         
+        logger.info("Tiger client config created successfully")
         return client_config
         
     except Exception as e:
-        # 如果配置文件不存在，回退到手动配置方式
         import structlog
         logger = structlog.get_logger()
-        logger.warning("Tiger配置文件加载失败，使用手动配置方式", error=str(e))
-        
-        # 方式2：手动配置（兼容旧代码）
-        from tigeropen.common.util.signature_utils import read_private_key
-        
-        client_config = TigerOpenClientConfig()
-        
-        if env_config.tiger_private_key_path:
-            client_config.private_key = read_private_key(env_config.tiger_private_key_path)
-        
-        client_config.tiger_id = env_config.tiger_app_key  # 注意：这里可能需要调整
-        client_config.account = env_config.tiger_account
-        client_config.language = Language.zh_CN
-        client_config.timeout = 30
-        
-        return client_config
+        logger.error("Tiger配置文件加载失败", error=str(e), props_path=env_config.tiger_config_props_path)
+        raise Exception(f"Tiger API配置失败: {str(e)}. 请检查 tiger_openapi_token.properties 文件是否存在于 {env_config.tiger_config_props_path} 目录中")
 
 
 # 便利函数：获取默认配置

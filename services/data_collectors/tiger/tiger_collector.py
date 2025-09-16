@@ -85,13 +85,31 @@ class TigerCollector:
     async def _connect_websocket(self):
         """连接 WebSocket"""
         try:
-            self.push_client = PushClient(self.tiger_config)
+            # 根据Tiger API文档，PushClient需要host和port参数
+            # 生产环境使用: host='openapi.tigerfintech.com', port=443
+            # 沙盒环境使用: host='openapi-sandbox.tigerfintech.com', port=443
+            if hasattr(self.tiger_config, 'sandbox') and self.tiger_config.sandbox:
+                host = 'openapi-sandbox.tigerfintech.com'
+            else:
+                host = 'openapi.tigerfintech.com'
+            
+            self.push_client = PushClient(
+                host=host,
+                port=443,
+                use_ssl=True,
+                client_config=self.tiger_config
+            )
             
             # 注册回调
             self.push_client.quote_changed = self._on_quote_changed
-            self.push_client.connect()
             
-            logger.info("WebSocket connected")
+            # 连接需要tiger_id和private_key
+            self.push_client.connect(
+                tiger_id=self.tiger_config.tiger_id,
+                private_key=self.tiger_config.private_key
+            )
+            
+            logger.info("WebSocket connected", host=host)
             
         except Exception as e:
             logger.error("Failed to connect WebSocket", error=str(e))
@@ -108,10 +126,8 @@ class TigerCollector:
                 )
                 
                 # 订阅分钟K线
-                self.push_client.subscribe_bar(
-                    symbols=[symbol],
-                    market=Market.US,
-                    period=BarPeriod.ONE_MINUTE
+                self.push_client.subscribe_kline(
+                    symbols=[symbol]
                 )
             
             logger.info(f"Subscribed to {len(self.symbols)} symbols")
@@ -307,10 +323,8 @@ class TigerCollector:
                     symbols=[symbol],
                     market=Market.US
                 )
-                self.push_client.subscribe_bar(
-                    symbols=[symbol],
-                    market=Market.US,
-                    period=BarPeriod.ONE_MINUTE
+                self.push_client.subscribe_kline(
+                    symbols=[symbol]
                 )
             
             self.symbols.update(new_symbols)
@@ -326,7 +340,7 @@ class TigerCollector:
                     symbols=[symbol],
                     market=Market.US
                 )
-                self.push_client.unsubscribe_bar(
+                self.push_client.unsubscribe_kline(
                     symbols=[symbol],
                     market=Market.US
                 )

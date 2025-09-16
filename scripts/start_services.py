@@ -77,19 +77,27 @@ class ServiceManager:
                 priority=1,
                 health_check_endpoint="http://localhost:8001/health"
             ),
-            "tiger_collector": ServiceConfig(
-                name="Tiger Collector",
-                module_path="services.data_collectors.tiger.tiger_collector",
+            # "tiger_collector": ServiceConfig(
+            #     name="Tiger Collector",
+            #     module_path="services.data_collectors.tiger.tiger_collector",
+            #     port=8002,
+            #     dependencies=["clock"],
+            #     priority=2,
+            #     health_check_endpoint="http://localhost:8002/health"
+            # ),
+            "mock_data": ServiceConfig(
+                name="Mock Data Generator",
+                module_path="services.data_collectors.mock.mock_data_generator",
                 port=8002,
                 dependencies=["clock"],
                 priority=2,
-                health_check_endpoint="http://localhost:8002/health"
+                health_check_endpoint=None  # Mock服务没有HTTP端点
             ),
             "qlib_online": ServiceConfig(
                 name="Qlib Online Service",
                 module_path="services.qlib_online.qlib_online_service",
                 port=8003,
-                dependencies=["clock", "tiger_collector"],
+                dependencies=["clock"],
                 priority=3,
                 health_check_endpoint="http://localhost:8003/health"
             ),

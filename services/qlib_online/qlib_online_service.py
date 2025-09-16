@@ -109,9 +109,9 @@ class QlibOnlineService:
         try:
             provider_uri = Path("data/qlib_data_us_1d_latest").absolute()
             qlib.init(provider_uri=str(provider_uri), region=REG_US)
-            logger.info("✅ Qlib初始化成功", provider_uri=str(provider_uri))
+            logger.info("Qlib初始化成功", provider_uri=str(provider_uri))
         except Exception as e:
-            logger.error("❌ Qlib初始化失败", error=str(e))
+            logger.error("Qlib初始化失败", error=str(e))
             raise
     
     async def _load_qlib_model(self):
@@ -120,24 +120,24 @@ class QlibOnlineService:
             # 找到最新的模型版本
             model_base_dir = Path("models/qlib_alpha158")
             if not model_base_dir.exists():
-                logger.error("❌ 模型目录不存在", path=str(model_base_dir))
+                logger.error(" 模型目录不存在", path=str(model_base_dir))
                 return
             
             version_dirs = [d for d in model_base_dir.glob("v*") if d.is_dir()]
             if not version_dirs:
-                logger.error("❌ 未找到任何模型版本")
+                logger.error(" 未找到任何模型版本")
                 return
             
             # 使用最新版本
             latest_version = sorted(version_dirs)[-1]
-            logger.info("🔍 加载最新模型版本", version=latest_version.name)
+            logger.info("加载最新模型版本", version=latest_version.name)
             
             # 1. 加载元数据
             meta_path = latest_version / "meta.json"
             if meta_path.exists():
                 with open(meta_path, 'r', encoding='utf-8') as f:
                     self.model_meta = json.load(f)
-                logger.info("✅ 模型元数据加载成功", 
+                logger.info(" 模型元数据加载成功", 
                           model_type=self.model_meta.get('model_type'),
                           feature_count=self.model_meta.get('feature_count'))
             
@@ -146,9 +146,9 @@ class QlibOnlineService:
             if model_path.exists():
                 loop = asyncio.get_event_loop()
                 self.qlib_model = await loop.run_in_executor(None, self._load_pickle_file, model_path)
-                logger.info("✅ Qlib模型加载成功")
+                logger.info(" Qlib模型加载成功")
             else:
-                logger.error("❌ 模型文件不存在", path=str(model_path))
+                logger.error(" 模型文件不存在", path=str(model_path))
                 return
             
             # 3. 加载Alpha158处理器
@@ -156,17 +156,17 @@ class QlibOnlineService:
             if handler_path.exists():
                 loop = asyncio.get_event_loop()
                 self.alpha158_handler = await loop.run_in_executor(None, self._load_pickle_file, handler_path)
-                logger.info("✅ Alpha158处理器加载成功")
+                logger.info(" Alpha158处理器加载成功")
             else:
-                logger.error("❌ 处理器文件不存在", path=str(handler_path))
+                logger.error(" 处理器文件不存在", path=str(handler_path))
                 return
             
-            logger.info("🎉 Qlib Alpha158模型加载完成", 
+            logger.info("Qlib Alpha158模型加载完成", 
                        version=latest_version.name,
                        feature_count=self.model_meta.get('feature_count', 158))
             
         except Exception as e:
-            logger.error("❌ 模型加载失败", error=str(e))
+            logger.error(" 模型加载失败", error=str(e))
             raise
     
     def _load_pickle_file(self, file_path: Path):
@@ -195,7 +195,7 @@ class QlibOnlineService:
             clock_data = envelope.payload
             event_type = clock_data.get('event_type', 'unknown')
             
-            logger.info("📅 收到时钟事件", 
+            logger.info("收到时钟事件", 
                        event_type=event_type,
                        timestamp=clock_data.get('timestamp'))
             
@@ -204,25 +204,25 @@ class QlibOnlineService:
                 await self._run_inference(clock_data)
                 
         except Exception as e:
-            logger.error("❌ 处理时钟事件失败", error=str(e))
+            logger.error(" 处理时钟事件失败", error=str(e))
     
     async def _run_inference(self, clock_data: Dict):
         """执行推理"""
         try:
             if not self.qlib_model or not self.alpha158_handler:
-                logger.warning("⚠️ 模型或处理器未加载，跳过推理")
+                logger.warning("模型或处理器未加载，跳过推理")
                 return
             
             # 从时钟事件获取时间戳（优先使用minute字段）
             timestamp = clock_data.get('minute') or clock_data.get('timestamp')
             if not timestamp:
-                logger.warning("⚠️ 时钟事件缺少时间戳", clock_data=clock_data)
+                logger.warning(" 时钟事件缺少时间戳", clock_data=clock_data)
                 return
             
             # 获取股票列表 (使用NASDAQ100的前10只股票作为示例)
             symbols = ['AAPL', 'GOOGL', 'MSFT', 'AMZN', 'TSLA', 'NVDA', 'NFLX', 'AMD', 'CRM', 'ADBE']
             
-            logger.info("🚀 开始推理", symbols_count=len(symbols), timestamp=timestamp)
+            logger.info("开始推理", symbols_count=len(symbols), timestamp=timestamp)
             
             # 为每个股票生成信号
             signals = []
@@ -260,24 +260,24 @@ class QlibOnlineService:
                         }
                         signals.append(signal)
                         
-                        logger.info("📊 生成信号", 
+                        logger.info("生成信号", 
                                   symbol=symbol,
                                   signal_type=signal_type,
                                   strength=strength,
                                   score=score)
                 
                 except Exception as e:
-                    logger.error("❌ 股票推理失败", symbol=symbol, error=str(e))
+                    logger.error(" 股票推理失败", symbol=symbol, error=str(e))
             
             # 发送信号
             if signals:
                 await self._send_signals(signals)
-                logger.info("✅ 信号发送完成", count=len(signals))
+                logger.info(" 信号发送完成", count=len(signals))
             else:
-                logger.info("📭 本轮未生成信号")
+                logger.info(" 本轮未生成信号")
                 
         except Exception as e:
-            logger.error("❌ 推理执行失败", error=str(e))
+            logger.error(" 推理执行失败", error=str(e))
     
     async def _calculate_alpha158_features(self, symbol: str, timestamp: str) -> Optional[pd.DataFrame]:
         """使用Alpha158处理器计算特征"""
@@ -293,7 +293,7 @@ class QlibOnlineService:
             feature_names = [f"alpha158_feature_{i}" for i in range(feature_count)]
             features_df = pd.DataFrame(features, columns=feature_names, index=[symbol])
             
-            logger.debug("📊 Alpha158特征计算完成", 
+            logger.debug("Alpha158特征计算完成", 
                         symbol=symbol,
                         feature_count=feature_count,
                         shape=features_df.shape)
@@ -301,7 +301,7 @@ class QlibOnlineService:
             return features_df
             
         except Exception as e:
-            logger.error("❌ Alpha158特征计算失败", symbol=symbol, error=str(e))
+            logger.error(" Alpha158特征计算失败", symbol=symbol, error=str(e))
             return None
     
     async def _send_signals(self, signals: List[Dict]):
@@ -316,10 +316,10 @@ class QlibOnlineService:
                     key=signal['symbol']
                 )
                 
-            logger.info("📤 信号发送成功", count=len(signals), topic=topic)
+            logger.info("信号发送成功", count=len(signals), topic=topic)
             
         except Exception as e:
-            logger.error("❌ 信号发送失败", error=str(e))
+            logger.error(" 信号发送失败", error=str(e))
 
 
 async def main():

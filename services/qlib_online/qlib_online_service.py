@@ -8,11 +8,11 @@ import asyncio
 import pickle
 import sys
 import json
+from copy import deepcopy
 from datetime import datetime, timedelta, timezone
-from typing import Dict, List, Optional, Set
+from typing import Any, Dict, List, Optional, Set
 from pathlib import Path
 import pandas as pd
-import numpy as np
 import structlog
 from infrastructure.clickhouse.client import ClickHouseClient
 
@@ -22,7 +22,8 @@ sys.path.append(str(Path(__file__).parent.parent.parent))
 # 导入Qlib
 import qlib
 from qlib.constant import REG_US
-# from qlib.contrib.data.handler import Alpha158  # 按需导入
+from qlib.data.dataset import DatasetH
+from qlib.utils import init_instance_by_config
 
 from infrastructure.kafka.consumer import AsyncConsumer
 from infrastructure.kafka.producer import AsyncProducer
@@ -37,7 +38,7 @@ class QlibOnlineService:
     
     功能：
     1. 动态加载多个Qlib模型版本
-    2. 多模型融合推理（当前实现：单模型，架构支持多模型）
+    2. 多模型融合推理
     3. 阈值/冷却/黑名单风控机制
     4. 实时特征计算和信号生成
     """
@@ -59,7 +60,7 @@ class QlibOnlineService:
             password=config.env.clickhouse_password
         )
         
-        # 多模型架构（当前单模型实现）
+        # 多模型架构
         self.models: Dict[str, Dict] = {}  # 模型注册表: {model_id: {model, handler, meta, weight}}
         self.model_weights: Dict[str, float] = {}  # 模型权重配置
         
@@ -68,12 +69,10 @@ class QlibOnlineService:
         self.alpha158_handler = None
         self.model_meta = None
         
-        # 特征缓存
-        self.feature_cache: Dict[str, pd.DataFrame] = {}
+        # 特征窗口
         self.lookback_days = 60  # Alpha158需要的历史数据天数
         
         # 风控机制
-        self.last_signals: Dict[str, Dict] = {}
         self.signal_cooldown: Dict[str, datetime] = {}
         self.cooldown_minutes = 1
         self.signal_threshold = 0.001
@@ -91,8 +90,8 @@ class QlibOnlineService:
         # 初始化Qlib
         await self._init_qlib()
         
-        # 加载模型
-        await self._load_qlib_model()
+        # 加载模型（多模型架构）
+        await self._load_models()
         
         # 启动消费者
         await self._start_consumers()
@@ -124,7 +123,7 @@ class QlibOnlineService:
     async def register_model(self, model_id: str, model_path: Path, weight: float = 1.0):
         """
         注册模型到多模型融合系统
-        
+
         Args:
             model_id: 模型标识符
             model_path: 模型目录路径
@@ -134,7 +133,8 @@ class QlibOnlineService:
             # 加载模型组件
             model_dict = {
                 'model': None,
-                'handler': None, 
+                'handler': None,
+                'handler_config': None,
                 'meta': None,
                 'weight': weight,
                 'path': model_path
@@ -157,11 +157,14 @@ class QlibOnlineService:
             if handler_file.exists():
                 loop = asyncio.get_event_loop()
                 model_dict['handler'] = await loop.run_in_executor(None, self._load_pickle_file, handler_file)
-            
+                handler_config = getattr(model_dict['handler'], 'config', None)
+                if handler_config:
+                    model_dict['handler_config'] = deepcopy(handler_config)
+
             # 注册模型
             self.models[model_id] = model_dict
             self.model_weights[model_id] = weight
-            
+
             logger.info("模型注册成功", 
                        model_id=model_id,
                        weight=weight,
@@ -170,48 +173,115 @@ class QlibOnlineService:
         except Exception as e:
             logger.error("模型注册失败", model_id=model_id, error=str(e))
             
-    async def ensemble_predict(self, features: pd.DataFrame, symbol: str) -> float:
-        """
-        多模型融合预测（当前实现：单模型，架构支持扩展）
-        
-        Args:
-            features: 特征数据
-            symbol: 股票代码
-            
-        Returns:
-            融合预测分数
-        """
-        if not self.models:
-            # 回退到单模型
-            if self.qlib_model:
-                return float(self.qlib_model.predict(features).iloc[0])
-            return 0.0
-        
-        # 多模型融合逻辑（预留）
-        predictions = []
-        weights = []
-        
-        for model_id, model_dict in self.models.items():
-            if model_dict['model'] is not None:
-                try:
-                    pred = float(model_dict['model'].predict(features).iloc[0])
-                    predictions.append(pred)
-                    weights.append(model_dict['weight'])
-                except Exception as e:
-                    logger.warning("模型预测失败", model_id=model_id, symbol=symbol, error=str(e))
-        
+    def ensemble_predict(
+        self,
+        prediction_map: Dict[str, pd.Series],
+        symbol: str,
+        timestamp: pd.Timestamp,
+    ) -> Optional[float]:
+        """对单只股票执行多模型加权融合"""
+
+        if not prediction_map:
+            return None
+
+        predictions: List[float] = []
+        weights: List[float] = []
+
+        for model_id, series in prediction_map.items():
+            if series is None:
+                continue
+
+            score = self._extract_prediction_score(series, symbol, timestamp)
+            if score is None:
+                continue
+
+            predictions.append(score)
+            weights.append(self.model_weights.get(model_id, 1.0))
+
         if not predictions:
-            return 0.0
-            
-        # 加权平均融合
-        weighted_sum = sum(p * w for p, w in zip(predictions, weights))
+            return None
+
         total_weight = sum(weights)
-        
-        return weighted_sum / total_weight if total_weight > 0 else 0.0
-    
+        if total_weight <= 0:
+            total_weight = float(len(predictions))
+
+        weighted_sum = sum(p * w for p, w in zip(predictions, weights))
+        return weighted_sum / total_weight
+
     def is_symbol_blacklisted(self, symbol: str) -> bool:
         """检查股票是否在黑名单中"""
         return symbol in self.blacklist_symbols
+
+    def _extract_prediction_score(
+        self,
+        prediction: pd.Series,
+        symbol: str,
+        timestamp: pd.Timestamp,
+    ) -> Optional[float]:
+        """从模型预测结果中提取指定股票在目标时间的得分"""
+
+        if prediction is None or prediction.empty:
+            return None
+
+        ts = pd.Timestamp(timestamp)
+        if ts.tzinfo is not None:
+            ts = ts.tz_convert(None)
+
+        try:
+            if isinstance(prediction.index, pd.MultiIndex):
+                index_names = prediction.index.names or []
+
+                # 优先根据索引名称匹配
+                if "datetime" in index_names and "instrument" in index_names:
+                    datetime_level = index_names.index("datetime")
+                    instrument_level = index_names.index("instrument")
+
+                    if datetime_level == 0 and instrument_level == 1:
+                        key = (ts, symbol)
+                    elif datetime_level == 1 and instrument_level == 0:
+                        key = (symbol, ts)
+                    else:
+                        key = None
+
+                    if key is not None and key in prediction.index:
+                        return float(prediction.loc[key])
+
+                # 通用回退：尝试(xs)方法
+                try:
+                    instrument_slice = prediction.xs(symbol, level="instrument")
+                    if ts in instrument_slice.index:
+                        return float(instrument_slice.loc[ts])
+                except (KeyError, ValueError):
+                    pass
+
+                try:
+                    instrument_slice = prediction.xs(symbol)
+                    if ts in instrument_slice.index:
+                        return float(instrument_slice.loc[ts])
+                except (KeyError, ValueError):
+                    pass
+
+                # 再次尝试常见顺序
+                for key in ((ts, symbol), (symbol, ts)):
+                    if key in prediction.index:
+                        return float(prediction.loc[key])
+
+            else:
+                if ts in prediction.index:
+                    return float(prediction.loc[ts])
+
+                if len(prediction) == 1:
+                    return float(prediction.iloc[0])
+
+        except Exception as extract_error:
+            logger.warning(
+                "提取预测得分失败",
+                symbol=symbol,
+                timestamp=str(timestamp),
+                error=str(extract_error),
+            )
+
+        return None
     
     def add_to_blacklist(self, symbol: str, reason: str = ""):
         """添加股票到黑名单"""
@@ -223,57 +293,56 @@ class QlibOnlineService:
         self.blacklist_symbols.discard(symbol)
         logger.info("股票移出黑名单", symbol=symbol)
 
-    async def _load_qlib_model(self):
-        """加载Qlib Alpha158模型（向后兼容方法）"""
+    async def _load_models(self):
+        """加载并注册Qlib Alpha158模型（支持多版本融合）"""
         try:
-            # 找到最新的模型版本
             model_base_dir = Path("models/qlib_alpha158")
             if not model_base_dir.exists():
                 logger.error(" 模型目录不存在", path=str(model_base_dir))
                 return
-            
-            version_dirs = [d for d in model_base_dir.glob("v*") if d.is_dir()]
+
+            version_dirs = sorted([d for d in model_base_dir.glob("v*") if d.is_dir()])
             if not version_dirs:
                 logger.error(" 未找到任何模型版本")
                 return
-            
-            # 使用最新版本
-            latest_version = sorted(version_dirs)[-1]
-            logger.info("加载最新模型版本", version=latest_version.name)
-            
-            # 1. 加载元数据
-            meta_path = latest_version / "meta.json"
-            if meta_path.exists():
-                with open(meta_path, 'r', encoding='utf-8') as f:
-                    self.model_meta = json.load(f)
-                logger.info(" 模型元数据加载成功", 
-                          model_type=self.model_meta.get('model_type'),
-                          feature_count=self.model_meta.get('feature_count'))
-            
-            # 2. 加载训练好的模型
-            model_path = latest_version / "model.pkl"
-            if model_path.exists():
-                loop = asyncio.get_event_loop()
-                self.qlib_model = await loop.run_in_executor(None, self._load_pickle_file, model_path)
-                logger.info(" Qlib模型加载成功")
-            else:
-                logger.error(" 模型文件不存在", path=str(model_path))
+
+            logger.info("发现模型版本", count=len(version_dirs))
+
+            for version_path in version_dirs:
+                model_id = version_path.name
+                meta_weight = 1.0
+
+                meta_path = version_path / "meta.json"
+                if meta_path.exists():
+                    try:
+                        with open(meta_path, 'r', encoding='utf-8') as meta_file:
+                            meta = json.load(meta_file)
+                            meta_weight = float(meta.get('ensemble_weight', meta.get('weight', 1.0)))
+                    except Exception as meta_error:
+                        logger.warning(" 读取模型元数据失败", model_id=model_id, error=str(meta_error))
+
+                await self.register_model(model_id=model_id, model_path=version_path, weight=meta_weight)
+
+            if not self.models:
+                logger.error(" 未成功注册任何模型")
                 return
-            
-            # 3. 加载Alpha158处理器
-            handler_path = latest_version / "handler.pkl"
-            if handler_path.exists():
-                loop = asyncio.get_event_loop()
-                self.alpha158_handler = await loop.run_in_executor(None, self._load_pickle_file, handler_path)
-                logger.info(" Alpha158处理器加载成功")
-            else:
-                logger.error(" 处理器文件不存在", path=str(handler_path))
-                return
-            
-            logger.info("Qlib Alpha158模型加载完成", 
-                       version=latest_version.name,
-                       feature_count=self.model_meta.get('feature_count', 158))
-            
+
+            latest_model_id = version_dirs[-1].name
+            latest_model = self.models.get(latest_model_id)
+            if latest_model:
+                self.qlib_model = latest_model.get('model')
+                self.alpha158_handler = latest_model.get('handler')
+                meta = latest_model.get('meta') or {}
+                meta_copy = deepcopy(meta)
+                meta_copy['model_versions'] = list(self.models.keys())
+                self.model_meta = meta_copy
+
+            logger.info(
+                "模型注册完成",
+                registered_models=list(self.models.keys()),
+                primary_model=latest_model_id,
+            )
+
         except Exception as e:
             logger.error(" 模型加载失败", error=str(e))
             raise
@@ -282,7 +351,172 @@ class QlibOnlineService:
         """在同步环境中加载pickle文件"""
         with open(file_path, "rb") as f:
             return pickle.load(f)
-    
+
+    async def _generate_model_predictions(
+        self,
+        symbols: List[str],
+        start_time: pd.Timestamp,
+        end_time: pd.Timestamp,
+    ) -> Dict[str, pd.Series]:
+        """针对所有已注册模型生成预测结果"""
+
+        prediction_map: Dict[str, pd.Series] = {}
+
+        for model_id, model_dict in self.models.items():
+            model = model_dict.get('model')
+            if model is None:
+                continue
+
+            dataset = self._create_dataset_for_model(
+                model_id=model_id,
+                model_dict=model_dict,
+                symbols=symbols,
+                start_time=start_time,
+                end_time=end_time,
+            )
+
+            if dataset is None:
+                logger.warning(" 构建推理数据集失败", model_id=model_id)
+                continue
+
+            try:
+                prediction = model.predict(dataset, segment="infer")
+                prediction_map[model_id] = prediction
+            except Exception as predict_error:
+                logger.warning(
+                    "模型预测失败",
+                    model_id=model_id,
+                    error=str(predict_error),
+                )
+
+        return prediction_map
+
+    def _create_dataset_for_model(
+        self,
+        model_id: str,
+        model_dict: Dict[str, Any],
+        symbols: List[str],
+        start_time: pd.Timestamp,
+        end_time: pd.Timestamp,
+    ) -> Optional[DatasetH]:
+        """为特定模型构造推理用Dataset"""
+
+        handler = self._instantiate_handler_for_inference(
+            model_id=model_id,
+            model_dict=model_dict,
+            symbols=symbols,
+            start_time=start_time,
+            end_time=end_time,
+        )
+
+        if handler is None:
+            return None
+
+        start_str = start_time.strftime("%Y-%m-%d")
+        end_str = end_time.strftime("%Y-%m-%d")
+
+        dataset = DatasetH(handler=handler, segments={"infer": (start_str, end_str)})
+
+        try:
+            # 预加载特征，确保预测阶段无需再准备数据
+            dataset.prepare("infer", col_set="feature")
+        except Exception as prepare_error:
+            logger.warning(
+                "数据集预处理失败",
+                model_id=model_id,
+                error=str(prepare_error),
+            )
+
+        return dataset
+
+    def _instantiate_handler_for_inference(
+        self,
+        model_id: str,
+        model_dict: Dict[str, Any],
+        symbols: List[str],
+        start_time: pd.Timestamp,
+        end_time: pd.Timestamp,
+    ) -> Optional[Any]:
+        """根据模型配置创建用于推理的Handler实例"""
+
+        handler_config = model_dict.get('handler_config')
+
+        if handler_config:
+            config = deepcopy(handler_config)
+            kwargs = config.setdefault("kwargs", {})
+
+            if symbols:
+                instruments = kwargs.get("instruments")
+                if isinstance(instruments, (list, tuple, set)):
+                    instrument_set = set(instruments)
+                    instrument_set.update(symbols)
+                    kwargs["instruments"] = sorted(instrument_set)
+                else:
+                    # 如果原配置为字符串（例如市场指数），保持不变
+                    kwargs.setdefault("instruments", instruments or symbols)
+
+            def _update_time_field(field: str, value: pd.Timestamp, comparison: str):
+                if value is None:
+                    return
+
+                existing = kwargs.get(field)
+                try:
+                    existing_ts = pd.Timestamp(existing) if existing else None
+                except Exception:
+                    existing_ts = None
+
+                if comparison == "min":
+                    if existing_ts is None or existing_ts > value:
+                        kwargs[field] = value.strftime("%Y-%m-%d")
+                elif comparison == "max":
+                    if existing_ts is None or existing_ts < value:
+                        kwargs[field] = value.strftime("%Y-%m-%d")
+
+            _update_time_field("start_time", start_time, "min")
+            _update_time_field("end_time", end_time, "max")
+
+            try:
+                return init_instance_by_config(config)
+            except Exception as init_error:
+                logger.warning(
+                    "根据配置实例化Handler失败",
+                    model_id=model_id,
+                    error=str(init_error),
+                )
+
+        handler = model_dict.get('handler')
+        if handler is None:
+            return None
+
+        try:
+            return deepcopy(handler)
+        except Exception as copy_error:
+            logger.warning(
+                "处理器深拷贝失败，使用原始实例",
+                model_id=model_id,
+                error=str(copy_error),
+            )
+            return handler
+
+    @staticmethod
+    def _normalize_timestamp(value: str) -> Optional[pd.Timestamp]:
+        """将时钟事件中的时间字段转换为UTC时间戳"""
+
+        if not value:
+            return None
+
+        try:
+            ts = pd.Timestamp(value)
+        except Exception:
+            return None
+
+        if ts.tzinfo is None:
+            ts = ts.tz_localize(timezone.utc)
+        else:
+            ts = ts.tz_convert(timezone.utc)
+
+        return ts
+
     async def _start_consumers(self):
         """启动消费者"""
         # Clock 消费者
@@ -318,21 +552,47 @@ class QlibOnlineService:
     async def _run_inference(self, clock_data: Dict):
         """执行推理"""
         try:
-            if not self.qlib_model or not self.alpha158_handler:
-                logger.warning("模型或处理器未加载，跳过推理")
+            if not self.models:
+                logger.warning("未注册任何模型，跳过推理")
                 return
-            
+
             # 从时钟事件获取时间戳（优先使用minute字段）
-            timestamp = clock_data.get('minute') or clock_data.get('timestamp')
-            if not timestamp:
+            raw_timestamp = clock_data.get('minute') or clock_data.get('timestamp')
+            event_ts = self._normalize_timestamp(raw_timestamp)
+            if event_ts is None:
                 logger.warning(" 时钟事件缺少时间戳", clock_data=clock_data)
                 return
-            
+
             # 获取股票列表 (使用NASDAQ100的前10只股票作为示例)
             symbols = ['AAPL', 'GOOGL', 'MSFT', 'AMZN', 'TSLA', 'NVDA', 'NFLX', 'AMD', 'CRM', 'ADBE']
-            
-            logger.info("开始推理", symbols_count=len(symbols), timestamp=timestamp)
-            
+
+            if not symbols:
+                logger.warning(" 股票列表为空，跳过推理")
+                return
+
+            logger.info(
+                "开始推理",
+                symbols_count=len(symbols),
+                timestamp=event_ts.isoformat(),
+            )
+
+            history_start = event_ts - pd.Timedelta(days=self.lookback_days)
+            prediction_map = await self._generate_model_predictions(
+                symbols=symbols,
+                start_time=history_start,
+                end_time=event_ts,
+            )
+
+            if not prediction_map:
+                logger.warning(
+                    " 未生成任何模型预测",
+                    timestamp=event_ts.isoformat(),
+                    registered_models=list(self.models.keys()),
+                )
+                return
+
+            timestamp_output = raw_timestamp or event_ts.isoformat()
+
             # 为每个股票生成信号
             signals = []
             for symbol in symbols:
@@ -347,53 +607,51 @@ class QlibOnlineService:
                     if symbol in self.signal_cooldown:
                         cooldown_end = self.signal_cooldown[symbol]
                         if now < cooldown_end:
-                            logger.debug("股票在冷却期，跳过", 
-                                       symbol=symbol, 
+                            logger.debug("股票在冷却期，跳过",
+                                       symbol=symbol,
                                        cooldown_remaining=(cooldown_end - now).total_seconds())
                             continue
-                    
-                    # 使用Alpha158处理器计算特征
-                    features = await self._calculate_alpha158_features(symbol, timestamp)
-                    if features is None:
+
+                    score = self.ensemble_predict(prediction_map, symbol, event_ts)
+                    if score is None:
+                        logger.debug("缺少有效预测，跳过", symbol=symbol)
                         continue
-                    
-                    # 使用多模型融合预测
-                    score = await self.ensemble_predict(features, symbol)
-                    
+
                     # 风控检查3: 阈值过滤
                     if abs(score) <= self.signal_threshold:
                         continue
-                        
+
                     # 生成信号
                     signal_type = "BUY" if score > 0 else "SELL"
                     strength = min(abs(score) * 10, 1.0)  # 归一化强度
-                    
+
                     signal = {
                         "symbol": symbol,
                         "signal_type": signal_type,
                         "strength": strength,
-                        "score": score,
-                        "timestamp": timestamp,
+                        "score": float(score),
+                        "timestamp": timestamp_output,
                         "model_version": self.model_meta.get('training_time', 'unknown') if self.model_meta else 'multi_model',
                         "feature_count": 158,
-                        "models_used": len(self.models) if self.models else 1
+                        "models_used": len(prediction_map),
+                        "model_versions": list(prediction_map.keys()),
                     }
-                    
+
                     # 设置冷却期
                     self.signal_cooldown[symbol] = now + timedelta(minutes=self.cooldown_minutes)
-                    
+
                     signals.append(signal)
-                    
-                    logger.info("生成信号", 
+
+                    logger.info("生成信号",
                               symbol=symbol,
                               signal_type=signal_type,
                               strength=strength,
                               score=score,
-                              models_count=len(self.models) if self.models else 1)
-                
+                              models_count=len(prediction_map))
+
                 except Exception as e:
                     logger.error(" 股票推理失败", symbol=symbol, error=str(e))
-            
+
             # 发送信号
             if signals:
                 await self._send_signals(signals)
@@ -403,31 +661,6 @@ class QlibOnlineService:
                 
         except Exception as e:
             logger.error(" 推理执行失败", error=str(e))
-    
-    async def _calculate_alpha158_features(self, symbol: str, timestamp: str) -> Optional[pd.DataFrame]:
-        """使用Alpha158处理器计算特征"""
-        try:
-            # 注意：这里需要实现实际的特征计算逻辑
-            # 由于Alpha158处理器需要历史数据，这里先返回一个模拟的特征矩阵
-            
-            # 创建一个158维的模拟特征向量
-            feature_count = 158
-            features = np.random.randn(1, feature_count) * 0.1  # 小的随机值
-            
-            # 转换为DataFrame
-            feature_names = [f"alpha158_feature_{i}" for i in range(feature_count)]
-            features_df = pd.DataFrame(features, columns=feature_names, index=[symbol])
-            
-            logger.debug("Alpha158特征计算完成", 
-                        symbol=symbol,
-                        feature_count=feature_count,
-                        shape=features_df.shape)
-            
-            return features_df
-            
-        except Exception as e:
-            logger.error(" Alpha158特征计算失败", symbol=symbol, error=str(e))
-            return None
     
     async def _send_signals(self, signals: List[Dict]):
         """发送信号"""

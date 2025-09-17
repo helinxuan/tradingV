@@ -1,7 +1,7 @@
 # 核心依赖
 kafka-python==2.0.2
 confluent-kafka==2.3.0
-clickhouse-driver==0.2.6
+clickhouse-connect==0.6.23
 tigeropen>=3.4.6,<4.0.0
 pyqlib 
 pandas

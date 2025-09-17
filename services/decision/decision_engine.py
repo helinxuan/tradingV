@@ -4,7 +4,7 @@ from datetime import datetime
 from typing import Dict, List, Optional, Set
 from dataclasses import dataclass
 import structlog
-from clickhouse_driver import Client as ClickHouseClient
+from infrastructure.clickhouse.client import ClickHouseClient
 
 from infrastructure.kafka.consumer import AsyncConsumer
 from infrastructure.kafka.producer import AsyncProducer
@@ -55,7 +55,7 @@ class DecisionEngine:
             host=config.env.clickhouse_host,
             port=config.env.clickhouse_port,
             database=config.env.clickhouse_database,
-            user=config.env.clickhouse_user,
+            username=config.env.clickhouse_user,
             password=config.env.clickhouse_password
         )
         

@@ -124,7 +124,7 @@ tradingV/
 environments:
   dev:
     kafka_bootstrap: "localhost:9092"
-    clickhouse: "localhost:8123"
+    clickhouse: "localhost:8124"
     tiger_api: "sandbox"
   
   paper:

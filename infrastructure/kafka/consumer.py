@@ -1,16 +1,47 @@
 """Kafka 消费者封装"""
+from __future__ import annotations
+
 import asyncio
-import json
-from typing import Any, Callable, Dict, List, Optional
-from datetime import datetime
+from datetime import datetime, timezone
+from time import perf_counter
+from typing import Any, Callable, Dict, List, Optional, TYPE_CHECKING
 from aiokafka import AIOKafkaConsumer
 from kafka import KafkaConsumer
 import structlog
 import orjson
 
 from configs.base import MessageEnvelope, TradingConfig
+from infrastructure.observability import start_span
+
+if TYPE_CHECKING:  # pragma: no cover - type checking only
+    from infrastructure.observability import MetricsCollector
 
 logger = structlog.get_logger()
+
+
+def _ensure_utc(dt: datetime) -> datetime:
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def _parse_timestamp(value: Any) -> datetime:
+    """Parse timestamps that may be missing timezone information."""
+
+    if isinstance(value, datetime):
+        return _ensure_utc(value)
+
+    if isinstance(value, str) and value:
+        candidate = value.strip()
+        if candidate.endswith("Z"):
+            candidate = candidate[:-1] + "+00:00"
+        try:
+            parsed = datetime.fromisoformat(candidate)
+            return _ensure_utc(parsed)
+        except ValueError:
+            logger.debug("Failed to parse timestamp, falling back to now", value=value)
+
+    return datetime.now(timezone.utc)
 
 
 class AsyncConsumer:
@@ -21,7 +52,10 @@ class AsyncConsumer:
         config: TradingConfig,
         topics: List[str],
         group_id: str,
-        handler: Callable[[MessageEnvelope], asyncio.Task]
+        handler: Callable[[MessageEnvelope], asyncio.Task],
+        *,
+        metrics: Optional["MetricsCollector"] = None,
+        message_type: str = "message",
     ):
         self.config = config
         self.topics = topics
@@ -30,6 +64,8 @@ class AsyncConsumer:
         self.consumer: Optional[AIOKafkaConsumer] = None
         self._running = False
         self._task: Optional[asyncio.Task] = None
+        self.metrics = metrics
+        self.message_type = message_type
     
     async def start(self):
         """启动消费者"""
@@ -71,23 +107,87 @@ class AsyncConsumer:
                 for topic_partition, messages in records.items():
                     for msg in messages:
                         try:
-                            # 解析消息信封
                             envelope = self._parse_envelope(msg.value)
-                            
-                            # 环境过滤
+
                             if not self._should_process(envelope):
                                 continue
-                            
-                            # 调用处理器
-                            await self.handler(envelope)
-                            
+
+                            attributes = {
+                                "messaging.system": "kafka",
+                                "messaging.destination": topic_partition.topic,
+                                "messaging.kafka.partition": topic_partition.partition,
+                                "messaging.kafka.offset": msg.offset,
+                                "message.type": self.message_type,
+                            }
+
+                            with start_span(
+                                f"kafka.consume.{self.message_type}",
+                                trace_id=envelope.trace_id or None,
+                                attributes=attributes,
+                            ) as span:
+                                start_ts = perf_counter()
+                                success = False
+                                try:
+                                    await self.handler(envelope)
+                                    success = True
+                                except Exception as handler_exc:
+                                    if self.metrics:
+                                        self.metrics.record_error(
+                                            self.message_type, reason=str(handler_exc)
+                                        )
+                                    raise
+                                finally:
+                                    if self.metrics:
+                                        duration = perf_counter() - start_ts
+                                        if success:
+                                            self.metrics.record_throughput(self.message_type)
+                                        self.metrics.observe_latency(
+                                            f"{self.message_type}_processing", duration
+                                        )
+                                        now_utc = datetime.now(timezone.utc)
+
+                                        if envelope.event_time:
+                                            e2e_latency = (
+                                                now_utc - _ensure_utc(envelope.event_time)
+                                            ).total_seconds()
+                                            self.metrics.observe_latency(
+                                                f"{self.message_type}_end_to_end",
+                                                e2e_latency,
+                                            )
+                                            if span is not None:
+                                                span.set_attribute(
+                                                    "processing.end_to_end", e2e_latency
+                                                )
+
+                                        if envelope.ingest_time:
+                                            lag_seconds = (
+                                                now_utc - _ensure_utc(envelope.ingest_time)
+                                            ).total_seconds()
+                                            self.metrics.record_consumer_lag(
+                                                topic_partition.topic,
+                                                topic_partition.partition,
+                                                lag_seconds,
+                                            )
+                                            if span is not None:
+                                                span.set_attribute(
+                                                    "messaging.kafka.consumer_lag",
+                                                    lag_seconds,
+                                                )
+
+                                        if span is not None:
+                                            span.set_attribute(
+                                                "processing.duration", duration
+                                            )
+                                            span.set_attribute("processing.success", success)
+
                         except Exception as e:
-                            logger.error("Failed to process message",
-                                       topic=topic_partition.topic,
-                                       partition=topic_partition.partition,
-                                       offset=msg.offset,
-                                       error=str(e))
-                            # 发送到 DLQ
+                            logger.error(
+                                "Failed to process message",
+                                topic=topic_partition.topic,
+                                partition=topic_partition.partition,
+                                offset=msg.offset,
+                                error=str(e),
+                            )
                             await self._send_to_dlq(msg, str(e))
                 
             except asyncio.CancelledError:
@@ -104,8 +204,8 @@ class AsyncConsumer:
             env=data.get("env", "dev"),
             is_replay=data.get("is_replay", False),
             source=data.get("source", ""),
-            event_time=datetime.fromisoformat(data.get("event_time")),
-            ingest_time=datetime.fromisoformat(data.get("ingest_time")),
+            event_time=_parse_timestamp(data.get("event_time")),
+            ingest_time=_parse_timestamp(data.get("ingest_time")),
             payload=data.get("payload", {})
         )
     
@@ -183,8 +283,8 @@ class SyncConsumer:
             env=data.get("env", "dev"),
             is_replay=data.get("is_replay", False),
             source=data.get("source", ""),
-            event_time=datetime.fromisoformat(data.get("event_time")),
-            ingest_time=datetime.fromisoformat(data.get("ingest_time")),
+            event_time=_parse_timestamp(data.get("event_time")),
+            ingest_time=_parse_timestamp(data.get("ingest_time")),
             payload=data.get("payload", {})
         )
     

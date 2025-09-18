@@ -9,6 +9,7 @@ from typing import Any, Awaitable, Callable, Dict, Optional, Union
 
 from aiohttp import web
 import structlog
+from prometheus_client import CollectorRegistry, CONTENT_TYPE_LATEST, generate_latest
 
 logger = structlog.get_logger()
 
@@ -34,9 +35,18 @@ class HealthState:
 
 
 class ServiceHealthServer:
-    """Expose a simple HTTP health endpoint for long-running services."""
+    """Expose HTTP endpoints for health, metrics and SLO snapshots."""
 
-    def __init__(self, port: int, status_provider: Callable[[], HealthStatusResult]):
+    def __init__(
+        self,
+        port: int,
+        status_provider: Callable[[], HealthStatusResult],
+        *,
+        metrics_registry: Optional[CollectorRegistry] = None,
+        metrics_endpoint: str = "/metrics",
+        slo_provider: Optional[Callable[[], Dict[str, Any]]] = None,
+        slo_endpoint: str = "/slo",
+    ):
         self.port = port
         self._status_provider = status_provider
         self._app = web.Application()
@@ -44,6 +54,15 @@ class ServiceHealthServer:
         self._runner: Optional[web.AppRunner] = None
         self._site: Optional[web.TCPSite] = None
         self._lock = asyncio.Lock()
+        self._metrics_registry = metrics_registry
+        self._metrics_endpoint = metrics_endpoint
+        self._slo_provider = slo_provider
+        self._slo_endpoint = slo_endpoint
+
+        if self._metrics_registry is not None:
+            self._app.add_routes([web.get(self._metrics_endpoint, self._handle_metrics)])
+        if self._slo_provider is not None:
+            self._app.add_routes([web.get(self._slo_endpoint, self._handle_slo)])
 
     async def start(self) -> None:
         """Start the HTTP endpoint if it is not already running."""
@@ -91,6 +110,25 @@ class ServiceHealthServer:
             http_status = 503
 
         return web.json_response(state.to_dict(), status=http_status)
+
+    async def _handle_metrics(self, request: web.Request) -> web.Response:
+        if self._metrics_registry is None:
+            raise web.HTTPNotFound()
+
+        payload = generate_latest(self._metrics_registry)
+        return web.Response(body=payload, headers={"Content-Type": CONTENT_TYPE_LATEST})
+
+    async def _handle_slo(self, request: web.Request) -> web.Response:
+        if self._slo_provider is None:
+            raise web.HTTPNotFound()
+
+        try:
+            snapshot = self._slo_provider()
+        except Exception as exc:  # pragma: no cover - defensive logging
+            logger.error("SLO provider failed", error=str(exc))
+            raise web.HTTPInternalServerError(text=str(exc))
+
+        return web.json_response(snapshot)
 
     async def _resolve_status(self) -> HealthState:
         """Invoke the status provider and normalize the response."""

@@ -13,6 +13,12 @@ from configs.base import MessageEnvelope, TradingConfig
 from infrastructure.clickhouse.client import create_client
 from infrastructure.kafka.consumer import AsyncConsumer
 from infrastructure.kafka.producer import AsyncProducer
+from infrastructure.observability import (
+    ObservabilityContext,
+    SLOConfig,
+    setup_observability,
+    start_span,
+)
 from services.common import ServiceHealthServer
 
 logger = structlog.get_logger()
@@ -227,9 +233,38 @@ class RiskCheckResult:
 class DecisionEngine:
     """风控决策引擎"""
 
-    def __init__(self, config: TradingConfig, port: int = 8004):
+    def __init__(
+        self,
+        config: TradingConfig,
+        port: int = 8004,
+        observability: Optional[ObservabilityContext] = None,
+        *,
+        log_dir: Optional[str] = None,
+        json_logs: Optional[bool] = None,
+        trace_exporter_endpoint: Optional[str] = None,
+        slo_config: Optional[SLOConfig] = None,
+    ):
         self.config = config
         self.port = port
+
+        service_name = config.service.name or "decision_engine"
+        env_log_dir = os.getenv("TRADING_LOG_DIR", "logs/structured")
+        resolved_log_dir = log_dir or env_log_dir
+        env_log_format = os.getenv("TRADING_LOG_FORMAT", "json").lower()
+        resolved_json_logs = json_logs if json_logs is not None else env_log_format != "console"
+        env_trace_endpoint = os.getenv("TRADING_OTLP_GRPC")
+        resolved_trace_endpoint = trace_exporter_endpoint or env_trace_endpoint
+        slo_cfg = slo_config or SLOConfig()
+        self.observability = observability or setup_observability(
+            service_name=service_name,
+            env=config.env.env,
+            log_level=config.service.log_level,
+            log_dir=resolved_log_dir,
+            json_logs=resolved_json_logs,
+            slo_config=slo_cfg,
+            trace_exporter_endpoint=resolved_trace_endpoint,
+        )
+        self.metrics = self.observability.metrics
 
         self.producer = AsyncProducer(config)
         self.signal_consumer: Optional[AsyncConsumer] = None
@@ -273,7 +308,12 @@ class DecisionEngine:
         self._risk_task: Optional[asyncio.Task] = None
         self.last_risk_check_time: Optional[datetime] = None
 
-        self.health_server = ServiceHealthServer(self.port, self._health_status)
+        self.health_server = ServiceHealthServer(
+            self.port,
+            self._health_status,
+            metrics_registry=self.metrics.registry,
+            slo_provider=self.metrics.snapshot_slo,
+        )
 
         logger.info("Decision engine initialized", topics=self.signal_topics)
 
@@ -333,6 +373,12 @@ class DecisionEngine:
 
         return topics
 
+    @staticmethod
+    def _ensure_utc(dt: datetime) -> datetime:
+        if dt.tzinfo is None:
+            return dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(timezone.utc)
+
     async def _load_positions(self):
         """从数据库加载持仓"""
         query = """
@@ -378,6 +424,8 @@ class DecisionEngine:
             self.signal_topics,
             "decision_engine",
             self._handle_signal,
+            metrics=self.metrics,
+            message_type="signal",
         )
         await self.signal_consumer.start()
 
@@ -392,6 +440,8 @@ class DecisionEngine:
             [fill_topic],
             "decision_engine_fills",
             self._handle_fill_event,
+            metrics=self.metrics,
+            message_type="fill",
         )
         await self.fill_consumer.start()
 
@@ -406,6 +456,8 @@ class DecisionEngine:
             [admin_topic],
             "decision_engine_admin",
             self._handle_admin,
+            metrics=self.metrics,
+            message_type="admin",
         )
         await self.admin_consumer.start()
 
@@ -416,44 +468,82 @@ class DecisionEngine:
             logger.warning("Signal ignored due to trading disabled by admin")
             return
 
-        try:
-            signal = TradeSignal.from_envelope(envelope)
-            self.last_signal_time = datetime.now(timezone.utc)
-            self.last_error = None
-        except ValueError as exc:
-            self.last_error = str(exc)
-            logger.error("Invalid signal received", error=str(exc))
-            return
+        with start_span(
+            "decision.handle_signal",
+            trace_id=envelope.trace_id or None,
+            attributes={"message.topic": ",".join(self.signal_topics)},
+        ) as span:
+            try:
+                signal = TradeSignal.from_envelope(envelope)
+                self.last_signal_time = datetime.now(timezone.utc)
+                self.last_error = None
+                if span is not None:
+                    span.set_attribute("signal.symbol", signal.symbol)
+                    span.set_attribute("signal.strategy", signal.strategy)
+                    span.set_attribute("signal.type", signal.signal_type)
+                    span.set_attribute("signal.strength", signal.signal_strength)
+            except ValueError as exc:
+                self.last_error = str(exc)
+                logger.error("Invalid signal received", error=str(exc))
+                if self.metrics:
+                    self.metrics.record_error("signal", reason=str(exc))
+                if span is not None:
+                    span.record_exception(exc)
+                return
 
-        if (
-            self.risk_config.strategy_whitelist
-            and signal.strategy not in self.risk_config.strategy_whitelist
-        ):
-            logger.debug(
-                "Signal strategy not whitelisted",
-                symbol=signal.symbol,
-                strategy=signal.strategy,
-            )
-            return
+            if (
+                self.risk_config.strategy_whitelist
+                and signal.strategy not in self.risk_config.strategy_whitelist
+            ):
+                logger.debug(
+                    "Signal strategy not whitelisted",
+                    symbol=signal.symbol,
+                    strategy=signal.strategy,
+                )
+                if span is not None:
+                    span.set_attribute("signal.skipped", True)
+                return
 
-        price = self._get_current_price(signal.symbol)
-        intent = self._build_order_intent(signal, price)
-        if not intent:
-            logger.debug("No actionable order", symbol=signal.symbol)
-            return
+            price = self._get_current_price(signal.symbol)
+            intent = self._build_order_intent(signal, price)
+            if not intent:
+                logger.debug("No actionable order", symbol=signal.symbol)
+                if span is not None:
+                    span.set_attribute("signal.no_action", True)
+                return
 
-        risk_result = self._pre_trade_risk_check(intent)
-        if not risk_result.passed:
-            logger.warning(
-                "Risk check blocked order",
-                symbol=signal.symbol,
-                reason=risk_result.reason,
-                context=risk_result.context,
-            )
-            return
+            risk_result = self._pre_trade_risk_check(intent)
+            if span is not None:
+                span.set_attribute("risk.passed", risk_result.passed)
+                if not risk_result.passed:
+                    span.set_attribute("risk.reason", risk_result.reason)
 
-        order = self._create_order_payload(intent)
-        await self._send_order(order, trace_id=signal.signal_id or envelope.trace_id)
+            if not risk_result.passed:
+                logger.warning(
+                    "Risk check blocked order",
+                    symbol=signal.symbol,
+                    reason=risk_result.reason,
+                    context=risk_result.context,
+                )
+                return
+
+            order = self._create_order_payload(intent)
+            if span is not None:
+                span.set_attribute("order.side", order.get("side"))
+                span.set_attribute("order.quantity", order.get("quantity", 0))
+
+            await self._send_order(order, trace_id=signal.signal_id or envelope.trace_id)
+
+            if self.metrics:
+                event_time = signal.timestamp or envelope.event_time
+                if event_time:
+                    latency = (
+                        datetime.now(timezone.utc)
+                        - self._ensure_utc(event_time)
+                    ).total_seconds()
+                    self.metrics.observe_latency("signal_to_order", latency)
+                    if span is not None:
+                        span.set_attribute("latency.signal_to_order", latency)
 
     def _build_order_intent(self, signal: TradeSignal, price: float) -> Optional[OrderIntent]:
         if price <= 0:
@@ -633,6 +723,21 @@ class DecisionEngine:
         self.pending_orders[order["client_oid"]] = order
         self._increment_order_counters()
 
+        if self.metrics:
+            self.metrics.record_throughput("orders")
+            created = order.get("create_time")
+            if created:
+                try:
+                    created_dt = datetime.fromisoformat(created)
+                except ValueError:
+                    created_dt = None
+                if created_dt:
+                    latency = (
+                        datetime.now(timezone.utc)
+                        - self._ensure_utc(created_dt)
+                    ).total_seconds()
+                    self.metrics.observe_latency("order_dispatch", latency)
+
         logger.info(
             "Order sent",
             client_oid=order["client_oid"],
@@ -811,6 +916,15 @@ class DecisionEngine:
         self._update_equity_metrics()
         self.risk_metrics.realized_pnl += realized
 
+        if self.metrics:
+            self.metrics.record_throughput("fills")
+            if envelope.event_time:
+                latency = (
+                    datetime.now(timezone.utc)
+                    - self._ensure_utc(envelope.event_time)
+                ).total_seconds()
+                self.metrics.observe_latency("fill_end_to_end", latency)
+
         logger.info(
             "Position updated from fill",
             symbol=symbol,
@@ -978,38 +1092,52 @@ async def main():
         action="store_true",
         help="Enable verbose logging",
     )
+    parser.add_argument(
+        "--log-level",
+        choices=["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"],
+        help="Override the configured log level",
+    )
+    parser.add_argument(
+        "--log-format",
+        choices=["json", "console"],
+        help="Choose between structured JSON or console logs",
+    )
+    parser.add_argument(
+        "--log-dir",
+        help="Directory to persist structured logs (defaults to TRADING_LOG_DIR)",
+    )
+    parser.add_argument(
+        "--otlp-endpoint",
+        help="Optional OTLP gRPC endpoint for exporting traces",
+    )
 
     args = parser.parse_args()
-
-    import logging
-
-    log_level = "DEBUG" if args.verbose else "INFO"
-    logging.basicConfig(level=getattr(logging, log_level), format='%(asctime)s [%(levelname)s] %(message)s')
-
-    structlog.configure(
-        processors=[
-            structlog.stdlib.filter_by_level,
-            structlog.stdlib.add_logger_name,
-            structlog.stdlib.add_log_level,
-            structlog.stdlib.PositionalArgumentsFormatter(),
-            structlog.processors.TimeStamper(fmt="iso"),
-            structlog.processors.StackInfoRenderer(),
-            structlog.processors.format_exc_info,
-            structlog.dev.ConsoleRenderer(),
-        ],
-        context_class=dict,
-        logger_factory=structlog.stdlib.LoggerFactory(),
-        cache_logger_on_first_use=True,
-    )
 
     config = TradingConfig.load()
     config.env.env = args.env
     config.service.name = "decision_engine"
 
+    if args.log_level:
+        config.service.log_level = args.log_level.upper()
+    elif args.verbose:
+        config.service.log_level = "DEBUG"
+    else:
+        config.service.log_level = (config.service.log_level or "INFO").upper()
+
+    json_logs: Optional[bool] = None
+    if args.log_format:
+        json_logs = args.log_format.lower() == "json"
+
     engine: Optional[DecisionEngine] = None
 
     try:
-        engine = DecisionEngine(config, port=args.port)
+        engine = DecisionEngine(
+            config,
+            port=args.port,
+            log_dir=args.log_dir,
+            json_logs=json_logs,
+            trace_exporter_endpoint=args.otlp_endpoint,
+        )
         await engine.start()
 
         logger.info(

@@ -59,9 +59,9 @@
 └────────────────────────────────────────────────────────────┘
 
 ┌──────────────── 监控/可观测性/运维 ─────────────────────────┐
-│ （预留）Prometheus+Grafana：端到端延迟/吞吐/consumer_lag   │
-│ （预留）OTel Traces (trace_id贯穿)                        │
-│ （预留）结构化日志集中/SLO&告警阈值                        │
+│ ✅ Prometheus+Grafana：暴露端到端延迟/吞吐/consumer_lag指标   │
+│ ✅ OTel Traces：trace_id 贯穿 Kafka→决策→下单全链路          │
+│ ✅ 结构化日志集中：JSON/Console 日志 + /slo 告警阈值快照     │
 └────────────────────────────────────────────────────────────┘
 ```
 
@@ -90,7 +90,7 @@
 | **Tiger API 数据采集** | ❌ 无权限 | **解决方案**: Mock Data Generator 已实现 |
 | **Qlib Offline** | ⚠️ 部分 | 框架已有，训练流程基本完成 |
 | **Qlib Online (在线推理)** | ⚠️ 框架 | 单模型Alpha158，多模型融合待实现 |
-| **监控系统** | ⚠️ 基本可用 | 终端面板已实现，指标与告警待完善 |
+| **监控系统** | ✅ 完成 | Prometheus 指标、SLO 快照与 OTel Trace 链路打通 |
 
 ### ❌ 待开发组件 (5%)
 
@@ -175,7 +175,7 @@ Signals → Decision Engine → Orders → Tiger Adapter（模拟）→ Fills
 • 调试Decision Engine风控逻辑
 • 调试Tiger Adapter券商集成
 • 实现Qlib Online多模型融合
-• 监控系统完善
+• 监控系统：Prometheus/OTel 链路已上线，持续打磨告警策略
 ```
 
 ## 🎉 总结
@@ -218,4 +218,4 @@ Signals → Decision Engine → Orders → Tiger Adapter（模拟）→ Fills
 4. **模型训练**：使用更多历史数据训练Alpha158模型
 5. **多模型融合**：实现Qlib Online的多模型融合功能
 6. **端到端测试**：在dev与paper环境进行完整的交易链路测试
-7. **监控完善**：添加Prometheus+Grafana监控
+7. **监控运营**：接入Grafana看板与告警策略（Prometheus/OTel 采集已上线）

@@ -1,8 +1,10 @@
 """Kafka 生产者封装"""
+from __future__ import annotations
+
 import json
 import uuid
-from typing import Any, Dict, Optional
 from datetime import datetime, timezone
+from typing import Any, Dict, Optional
 import asyncio
 from aiokafka import AIOKafkaProducer
 from kafka import KafkaProducer
@@ -10,6 +12,7 @@ import structlog
 import orjson
 
 from configs.base import MessageEnvelope, TradingConfig
+from infrastructure.observability import ensure_trace_id, start_span
 
 logger = structlog.get_logger()
 
@@ -55,33 +58,52 @@ class AsyncProducer:
         """发送消息"""
         if not self.producer:
             await self.start()
-        
-        # 构建消息信封
+
+        trace_value = ensure_trace_id(trace_id)
         envelope = MessageEnvelope(
-            trace_id=trace_id or str(uuid.uuid4()),
+            trace_id=trace_value,
             env=self.config.env.env,
             source=source or self.config.service.name,
-            payload=payload
+            payload=payload,
         )
-        
-        # 发送消息
-        try:
-            await self.producer.send(
-                topic=topic,
-                value=envelope.to_dict(),
-                key=key.encode() if key else None
-            )
-            
-            logger.debug("Message sent",
-                       topic=topic,
-                       trace_id=envelope.trace_id,
-                       key=key)
-        except Exception as e:
-            logger.error("Failed to send message",
-                       topic=topic,
-                       trace_id=envelope.trace_id,
-                       error=str(e))
-            raise
+
+        attributes = {
+            "messaging.system": "kafka",
+            "messaging.destination": topic,
+            "messaging.operation": "produce",
+            "message.key": key or "",
+        }
+
+        with start_span(
+            "kafka.produce", trace_id=trace_value, attributes=attributes
+        ) as span:
+            try:
+                await self.producer.send(
+                    topic=topic,
+                    value=envelope.to_dict(),
+                    key=key.encode() if key else None,
+                )
+
+                if span is not None:
+                    span.set_attribute("messaging.kafka.produced", True)
+
+                logger.debug(
+                    "Message sent",
+                    topic=topic,
+                    trace_id=envelope.trace_id,
+                    key=key,
+                )
+            except Exception as e:
+                if span is not None:
+                    span.set_attribute("messaging.kafka.produced", False)
+                    span.record_exception(e)
+                logger.error(
+                    "Failed to send message",
+                    topic=topic,
+                    trace_id=envelope.trace_id,
+                    error=str(e),
+                )
+                raise
     
     async def send_batch(
         self,
@@ -93,25 +115,40 @@ class AsyncProducer:
         if not self.producer:
             await self.start()
         
-        batch_trace_id = str(uuid.uuid4())
-        
-        for msg in messages:
-            envelope = MessageEnvelope(
-                trace_id=f"{batch_trace_id}:{uuid.uuid4()}",
-                env=self.config.env.env,
-                source=source or self.config.service.name,
-                payload=msg
-            )
-            
-            await self.producer.send(
-                topic=topic,
-                value=envelope.to_dict()
-            )
-        
-        await self.producer.flush()
-        logger.info(f"Batch sent: {len(messages)} messages",
-                   topic=topic,
-                   batch_trace_id=batch_trace_id)
+        batch_trace_id = ensure_trace_id()
+        attributes = {
+            "messaging.system": "kafka",
+            "messaging.destination": topic,
+            "messaging.operation": "produce",
+            "messaging.batch.size": len(messages),
+        }
+
+        with start_span(
+            "kafka.produce_batch", trace_id=batch_trace_id, attributes=attributes
+        ) as span:
+            for msg in messages:
+                envelope = MessageEnvelope(
+                    trace_id=f"{batch_trace_id}:{uuid.uuid4()}",
+                    env=self.config.env.env,
+                    source=source or self.config.service.name,
+                    payload=msg,
+                )
+
+                await self.producer.send(
+                    topic=topic,
+                    value=envelope.to_dict()
+                )
+
+            await self.producer.flush()
+
+            if span is not None:
+                span.set_attribute("messaging.kafka.produced", True)
+
+        logger.info(
+            f"Batch sent: {len(messages)} messages",
+            topic=topic,
+            batch_trace_id=batch_trace_id,
+        )
 
 
 class SyncProducer:

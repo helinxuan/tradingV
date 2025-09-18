@@ -9,7 +9,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import structlog
 
 from configs.base import MessageEnvelope, TradingConfig
-from infrastructure.clickhouse.client import ClickHouseClient
+from infrastructure.clickhouse.client import create_client
 from infrastructure.kafka.consumer import AsyncConsumer
 from infrastructure.kafka.producer import AsyncProducer
 
@@ -232,9 +232,9 @@ class DecisionEngine:
         self.signal_consumer: Optional[AsyncConsumer] = None
         self.fill_consumer: Optional[AsyncConsumer] = None
 
-        self.ch_client = ClickHouseClient(
+        self.ch_client = create_client(
             host=config.env.clickhouse_host,
-            port=config.env.clickhouse_port,
+            port=config.env.clickhouse_http_port,
             database=config.env.clickhouse_database,
             username=config.env.clickhouse_user,
             password=config.env.clickhouse_password,

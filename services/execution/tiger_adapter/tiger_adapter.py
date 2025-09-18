@@ -15,7 +15,7 @@ from infrastructure.kafka.consumer import AsyncConsumer
 from infrastructure.kafka.producer import AsyncProducer
 from configs.base import TradingConfig, MessageEnvelope
 from configs.tiger_config import create_tiger_client_config
-from infrastructure.clickhouse.client import ClickHouseClient
+from infrastructure.clickhouse.client import create_client
 
 logger = structlog.get_logger()
 
@@ -63,9 +63,9 @@ class TigerAdapter:
             self.trade_client = TradeClient(self.tiger_config)
 
         # ClickHouse 客户端用于参考价格查询
-        self.ch_client: Optional[ClickHouseClient] = None
+        self.ch_client = None
         try:
-            self.ch_client = ClickHouseClient(
+            self.ch_client = create_client(
                 host=config.env.clickhouse_host,
                 port=config.env.clickhouse_http_port,
                 database=config.env.clickhouse_database,

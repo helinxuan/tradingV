@@ -234,6 +234,7 @@ class DecisionEngine:
         self.producer = AsyncProducer(config)
         self.signal_consumer: Optional[AsyncConsumer] = None
         self.fill_consumer: Optional[AsyncConsumer] = None
+        self.admin_consumer: Optional[AsyncConsumer] = None
 
         self.ch_client = create_client(
             host=config.env.clickhouse_host,
@@ -256,6 +257,9 @@ class DecisionEngine:
         self.last_minute_reset = datetime.utcnow()
         self.current_day = self.last_minute_reset.date()
         self._peak_equity = self.total_capital
+        
+        # Kill-Switch 状态
+        self.trading_disabled = False
 
         self.price_cache: Dict[str, Tuple[float, datetime]] = {}
         self.signal_topics = self._resolve_signal_topics()
@@ -280,6 +284,7 @@ class DecisionEngine:
         await self._load_positions()
         await self._start_signal_consumer()
         await self._start_fill_consumer()
+        await self._start_admin_consumer()
         self._risk_task = asyncio.create_task(self._risk_monitor_loop())
         self.running = True
         self.start_time = datetime.now(timezone.utc)
@@ -300,6 +305,8 @@ class DecisionEngine:
             await self.signal_consumer.stop()
         if self.fill_consumer:
             await self.fill_consumer.stop()
+        if self.admin_consumer:
+            await self.admin_consumer.stop()
         await self.producer.stop()
         self.ch_client.disconnect()
         await self.health_server.stop()
@@ -388,8 +395,27 @@ class DecisionEngine:
         )
         await self.fill_consumer.start()
 
+    async def _start_admin_consumer(self):
+        """启动管理员消费者"""
+        admin_topic = self.config.kafka_topics.format(
+            env=self.config.env.env,
+            topic_type="admin",
+        )
+        self.admin_consumer = AsyncConsumer(
+            self.config,
+            [admin_topic],
+            "decision_engine_admin",
+            self._handle_admin,
+        )
+        await self.admin_consumer.start()
+
     async def _handle_signal(self, envelope: MessageEnvelope):
         """处理交易信号"""
+        # 检查交易是否被禁用
+        if self.trading_disabled:
+            logger.warning("Signal ignored due to trading disabled by admin")
+            return
+
         try:
             signal = TradeSignal.from_envelope(envelope)
             self.last_signal_time = datetime.now(timezone.utc)
@@ -817,6 +843,121 @@ class DecisionEngine:
         self.risk_metrics.max_drawdown = max(
             self.risk_metrics.max_drawdown, self.risk_metrics.current_drawdown
         )
+
+    async def _handle_admin(self, envelope: MessageEnvelope):
+        """处理管理员命令"""
+        try:
+            payload = envelope.payload or {}
+            action = (payload.get("action") or "").lower()
+            actor = payload.get("triggered_by") or payload.get("actor") or "unknown"
+            reason = payload.get("reason") or "Manual trigger"
+
+            logger.info("Admin action received", action=action, actor=actor, reason=reason)
+
+            # live 环境白名单校验
+            if self.config.env.env == "live":
+                whitelist_env = os.getenv("TRADING_LIVE_ADMIN_WHITELIST", "")
+                whitelist = {x.strip() for x in whitelist_env.split(",") if x.strip()}
+                if whitelist and actor not in whitelist:
+                    logger.warning(
+                        "Admin action rejected (not in whitelist)",
+                        action=action,
+                        actor=actor,
+                        whitelist=list(whitelist)
+                    )
+                    return
+
+            # 执行管理员命令
+            if action == "disable_trading":
+                await self._admin_disable_trading(actor, reason)
+            elif action == "flatten_all_positions":
+                await self._admin_flatten_all_positions(actor, reason)
+            elif action == "emergency":
+                # 紧急模式：禁用交易 + 平仓所有持仓
+                await self._admin_disable_trading(actor, f"Emergency: {reason}")
+                await self._admin_flatten_all_positions(actor, f"Emergency: {reason}")
+            else:
+                logger.warning("Unknown admin action", action=action, actor=actor)
+
+        except Exception as exc:
+            self.last_error = str(exc)
+            logger.error("Failed to handle admin command", error=str(exc))
+
+    async def _admin_disable_trading(self, actor: str, reason: str):
+        """禁用交易"""
+        self.trading_disabled = True
+        logger.warning(
+            "🚨 TRADING DISABLED by admin",
+            actor=actor,
+            reason=reason,
+            timestamp=datetime.now(timezone.utc).isoformat()
+        )
+
+    async def _admin_flatten_all_positions(self, actor: str, reason: str):
+        """平仓所有持仓"""
+        positions_to_flatten = [
+            (symbol, pos) for symbol, pos in self.positions.items()
+            if pos.quantity != 0
+        ]
+
+        if not positions_to_flatten:
+            logger.info("No positions to flatten", actor=actor)
+            return
+
+        logger.warning(
+            "🚨 FLATTENING ALL POSITIONS by admin",
+            actor=actor,
+            reason=reason,
+            positions_count=len(positions_to_flatten),
+            timestamp=datetime.now(timezone.utc).isoformat()
+        )
+
+        for symbol, position in positions_to_flatten:
+            try:
+                # 生成平仓订单
+                side = "sell" if position.quantity > 0 else "buy"
+                quantity = abs(position.quantity)
+                price = self._get_current_price(symbol)
+
+                order = {
+                    "client_oid": self._generate_order_id(),
+                    "symbol": symbol,
+                    "side": side,
+                    "order_type": "market",
+                    "quantity": quantity,
+                    "price": round(price, 4),
+                    "notional": round(quantity * price, 2),
+                    "target_quantity": 0,
+                    "target_position": 0.0,
+                    "strategy": "admin_flatten",
+                    "signal_id": f"admin_flatten_{actor}",
+                    "signal_strength": 0.0,
+                    "signal_timestamp": datetime.utcnow().isoformat(),
+                    "status": "pending",
+                    "create_time": datetime.utcnow().isoformat(),
+                    "admin_action": "flatten_all_positions",
+                    "admin_actor": actor,
+                    "admin_reason": reason,
+                }
+
+                await self._send_order(order, trace_id=f"admin_flatten_{symbol}_{actor}")
+
+                logger.info(
+                    "Flatten order sent",
+                    symbol=symbol,
+                    side=side,
+                    quantity=quantity,
+                    client_oid=order["client_oid"],
+                    actor=actor
+                )
+
+            except Exception as exc:
+                logger.error(
+                    "Failed to send flatten order",
+                    symbol=symbol,
+                    error=str(exc),
+                    actor=actor
+                )
 
 async def main():
     parser = argparse.ArgumentParser(description="Decision engine service")

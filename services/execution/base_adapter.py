@@ -1,0 +1,530 @@
+"""
+交易执行适配器基类 - 支持多券商扩展
+
+设计原则：
+1. 统一的订单接口和生命周期管理
+2. 标准化的 Kill-Switch 管理命令支持  
+3. 券商无关的错误处理和重试机制
+4. 可扩展的账户信息和持仓管理
+"""
+
+import asyncio
+import os
+from abc import ABC, abstractmethod
+from datetime import datetime, timezone
+from enum import Enum
+from typing import Any, Dict, Optional, Set
+
+import structlog
+
+from configs.base import TradingConfig, MessageEnvelope
+from infrastructure.kafka.consumer import AsyncConsumer
+from infrastructure.kafka.producer import AsyncProducer
+from services.common import ServiceHealthServer
+
+logger = structlog.get_logger()
+
+
+class OrderState(Enum):
+    """统一订单状态"""
+    PENDING = "pending"
+    SUBMITTED = "submitted"
+    PARTIAL = "partial"
+    FILLED = "filled"
+    CANCELLED = "cancelled"
+    REJECTED = "rejected"
+
+
+class BaseExecutionAdapter(ABC):
+    """
+    交易执行适配器基类
+    
+    所有券商适配器都应继承此类并实现抽象方法
+    """
+    
+    def __init__(self, config: TradingConfig, adapter_name: str, port: int):
+        self.config = config
+        self.adapter_name = adapter_name
+        self.port = port
+        
+        # Kafka 客户端
+        self.producer = AsyncProducer(config)
+        self.order_consumer: Optional[AsyncConsumer] = None
+        self.admin_consumer: Optional[AsyncConsumer] = None
+        
+        # 订单管理
+        self.orders: Dict[str, Dict] = {}  # client_oid -> order
+        self.broker_oid_map: Dict[str, str] = {}  # broker_oid -> client_oid
+        self.pending_orders: Set[str] = set()
+        
+        # 账户信息
+        self.account_info: Optional[Dict] = None
+        
+        # 运行状态
+        self.running = False
+        self._monitor_task: Optional[asyncio.Task] = None
+        self.start_time = datetime.now(timezone.utc)
+        self.last_error: Optional[str] = None
+        self.last_order_event: Optional[datetime] = None
+        self.last_fill_event: Optional[datetime] = None
+        self.last_monitor_time: Optional[datetime] = None
+        
+        # Kill-Switch 状态
+        self.trading_disabled = False
+        
+        self.health_server = ServiceHealthServer(self.port, self._health_status)
+        
+        logger.info(
+            f"{self.adapter_name} adapter initialized",
+            env=config.env.env,
+            port=port
+        )
+    
+    async def start(self):
+        """启动适配器"""
+        self.last_error = None
+        await self.producer.start()
+        
+        # 初始化券商特定资源
+        await self._initialize_broker_resources()
+        
+        # 启动消费者
+        await self._start_order_consumer()
+        await self._start_admin_consumer()
+        
+        # 启动监控任务
+        self.running = True
+        self.start_time = datetime.now(timezone.utc)
+        self._monitor_task = asyncio.create_task(self._monitor_loop())
+        
+        await self.health_server.start()
+        
+        logger.info(f"{self.adapter_name} adapter started", port=self.port)
+    
+    async def stop(self):
+        """停止适配器"""
+        self.running = False
+        
+        if self._monitor_task:
+            self._monitor_task.cancel()
+            try:
+                await self._monitor_task
+            except asyncio.CancelledError:
+                pass
+        
+        if self.order_consumer:
+            await self.order_consumer.stop()
+        
+        if self.admin_consumer:
+            await self.admin_consumer.stop()
+        
+        await self.producer.stop()
+        await self.health_server.stop()
+        
+        # 清理券商特定资源
+        await self._cleanup_broker_resources()
+        
+        logger.info(f"{self.adapter_name} adapter stopped")
+    
+    # ===== 抽象方法：需要各券商实现 =====
+    
+    @abstractmethod
+    async def _initialize_broker_resources(self):
+        """初始化券商特定资源（API客户端、配置等）"""
+        pass
+    
+    @abstractmethod
+    async def _cleanup_broker_resources(self):
+        """清理券商特定资源"""
+        pass
+    
+    @abstractmethod
+    async def _submit_order_to_broker(self, order_request: Dict) -> Optional[str]:
+        """
+        向券商提交订单
+        
+        Args:
+            order_request: 标准化订单请求
+            
+        Returns:
+            broker_oid: 券商返回的订单ID，失败返回None
+        """
+        pass
+    
+    @abstractmethod
+    async def _cancel_order_at_broker(self, broker_oid: str) -> bool:
+        """
+        在券商端取消订单
+        
+        Args:
+            broker_oid: 券商订单ID
+            
+        Returns:
+            bool: 取消是否成功
+        """
+        pass
+    
+    @abstractmethod
+    async def _update_order_status_from_broker(self):
+        """从券商端更新订单状态"""
+        pass
+    
+    @abstractmethod
+    async def _update_account_info_from_broker(self):
+        """从券商端更新账户信息"""
+        pass
+    
+    @abstractmethod
+    def _validate_order_for_broker(self, order: Dict) -> bool:
+        """
+        券商特定的订单验证
+        
+        Args:
+            order: 订单信息
+            
+        Returns:
+            bool: 验证是否通过
+        """
+        pass
+    
+    # ===== 通用业务逻辑 =====
+    
+    async def _start_order_consumer(self):
+        """启动订单消费者"""
+        order_topic = self.config.kafka_topics.format(
+            env=self.config.env.env,
+            topic_type='orders'
+        )
+        
+        self.order_consumer = AsyncConsumer(
+            self.config,
+            [order_topic],
+            f"{self.adapter_name}_adapter",
+            self._handle_order
+        )
+        
+        await self.order_consumer.start()
+    
+    async def _start_admin_consumer(self):
+        """启动管理员消费者"""
+        admin_topic = self.config.kafka_topics.format(
+            env=self.config.env.env,
+            topic_type="admin",
+        )
+        self.admin_consumer = AsyncConsumer(
+            self.config,
+            [admin_topic],
+            f"{self.adapter_name}_adapter_admin",
+            self._handle_admin,
+        )
+        await self.admin_consumer.start()
+    
+    async def _handle_order(self, envelope: MessageEnvelope):
+        """处理订单请求"""
+        try:
+            order_request = envelope.payload
+            client_oid = order_request['client_oid']
+            self.last_order_event = datetime.now(timezone.utc)
+            self.last_error = None
+
+            # 检查交易是否被禁用
+            if self.trading_disabled:
+                await self._reject_order(order_request, "Trading disabled by admin")
+                return
+
+            # 检查幂等性
+            if client_oid in self.orders:
+                logger.warning("Duplicate order", client_oid=client_oid)
+                return
+            
+            # 券商特定验证
+            if not self._validate_order_for_broker(order_request):
+                await self._reject_order(order_request, "Broker validation failed")
+                return
+
+            # 执行订单
+            await self._execute_order(order_request)
+
+        except Exception as e:
+            self.last_error = str(e)
+            logger.error("Failed to handle order", error=str(e))
+    
+    async def _handle_admin(self, envelope: MessageEnvelope):
+        """处理管理员命令"""
+        try:
+            payload = envelope.payload or {}
+            action = (payload.get("action") or "").lower()
+            actor = payload.get("triggered_by") or payload.get("actor") or "unknown"
+            reason = payload.get("reason") or "Manual trigger"
+
+            logger.info("Admin action received", 
+                       adapter=self.adapter_name,
+                       action=action, 
+                       actor=actor, 
+                       reason=reason)
+
+            # live 环境白名单校验
+            if self.config.env.env == "live":
+                whitelist_env = os.getenv("TRADING_LIVE_ADMIN_WHITELIST", "")
+                whitelist = {x.strip() for x in whitelist_env.split(",") if x.strip()}
+                if whitelist and actor not in whitelist:
+                    logger.warning(
+                        "Admin action rejected (not in whitelist)",
+                        adapter=self.adapter_name,
+                        action=action,
+                        actor=actor,
+                        whitelist=list(whitelist)
+                    )
+                    return
+
+            # 执行管理员命令
+            if action == "disable_trading":
+                await self._admin_disable_trading(actor, reason)
+            elif action == "cancel_all_orders" or action == "emergency":
+                await self._admin_cancel_all_orders(actor, reason)
+            else:
+                logger.debug("Admin action not handled by adapter", 
+                           adapter=self.adapter_name,
+                           action=action)
+
+        except Exception as exc:
+            self.last_error = str(exc)
+            logger.error("Failed to handle admin command", 
+                        adapter=self.adapter_name,
+                        error=str(exc))
+    
+    async def _execute_order(self, order_request: Dict):
+        """执行订单"""
+        client_oid = order_request['client_oid']
+
+        try:
+            # 记录订单
+            order_record = {
+                **order_request,
+                "status": OrderState.PENDING.value,
+                "submit_time": datetime.utcnow().isoformat()
+            }
+            self.orders[client_oid] = order_record
+            self.pending_orders.add(client_oid)
+
+            # 提交到券商
+            broker_oid = await self._submit_order_to_broker(order_request)
+            
+            if broker_oid:
+                self.broker_oid_map[broker_oid] = client_oid
+                order_record["broker_oid"] = broker_oid
+                order_record["status"] = OrderState.SUBMITTED.value
+                
+                # 发送订单确认
+                await self._send_order_update(client_oid, OrderState.SUBMITTED)
+                
+                logger.info(
+                    "Order submitted",
+                    adapter=self.adapter_name,
+                    client_oid=client_oid,
+                    broker_oid=broker_oid,
+                    symbol=order_request['symbol']
+                )
+            else:
+                await self._reject_order(order_request, "Failed to submit to broker")
+
+        except Exception as e:
+            logger.error("Failed to execute order",
+                        adapter=self.adapter_name,
+                        client_oid=client_oid,
+                        error=str(e))
+            await self._reject_order(order_request, str(e))
+    
+    async def _reject_order(self, order_request: Dict, reason: str):
+        """拒绝订单"""
+        client_oid = order_request['client_oid']
+        
+        self.orders[client_oid] = {
+            **order_request,
+            "status": OrderState.REJECTED.value,
+            "reject_reason": reason,
+            "reject_time": datetime.utcnow().isoformat()
+        }
+
+        self.pending_orders.discard(client_oid)
+        await self._send_order_update(client_oid, OrderState.REJECTED)
+
+        logger.warning("Order rejected",
+                      adapter=self.adapter_name,
+                      client_oid=client_oid,
+                      reason=reason)
+    
+    async def _send_order_update(self, client_oid: str, status: OrderState):
+        """发送订单状态更新"""
+        order = self.orders.get(client_oid)
+        if not order:
+            return
+        
+        update = {
+            "client_oid": client_oid,
+            "broker_oid": order.get("broker_oid"),
+            "status": status.value,
+            "symbol": order['symbol'],
+            "side": order['side'],
+            "quantity": order['quantity'],
+            "update_time": datetime.utcnow().isoformat(),
+            "adapter": self.adapter_name
+        }
+        
+        # 根据状态选择 topic
+        if status == OrderState.FILLED:
+            topic = self.config.kafka_topics.format(
+                env=self.config.env.env,
+                topic_type='fills'
+            )
+        else:
+            topic = self.config.kafka_topics.format(
+                env=self.config.env.env,
+                topic_type='orders'
+            )
+        
+        await self.producer.send_message(
+            topic=topic,
+            payload=update,
+            key=order['symbol'],
+            source=f"{self.adapter_name}_adapter"
+        )
+    
+    async def _admin_disable_trading(self, actor: str, reason: str):
+        """禁用交易"""
+        self.trading_disabled = True
+        logger.warning(
+            "🚨 TRADING DISABLED by admin",
+            adapter=self.adapter_name,
+            actor=actor,
+            reason=reason,
+            timestamp=datetime.now(timezone.utc).isoformat()
+        )
+    
+    async def _admin_cancel_all_orders(self, actor: str, reason: str):
+        """取消所有订单"""
+        orders_to_cancel = list(self.pending_orders)
+        
+        if not orders_to_cancel:
+            logger.info("No orders to cancel", 
+                       adapter=self.adapter_name,
+                       actor=actor)
+            return
+        
+        logger.warning(
+            "🚨 CANCELLING ALL ORDERS by admin",
+            adapter=self.adapter_name,
+            actor=actor,
+            reason=reason,
+            orders_count=len(orders_to_cancel),
+            timestamp=datetime.now(timezone.utc).isoformat()
+        )
+        
+        for client_oid in orders_to_cancel:
+            try:
+                await self._cancel_order(client_oid)
+            except Exception as exc:
+                logger.error(
+                    "Failed to cancel order",
+                    adapter=self.adapter_name,
+                    client_oid=client_oid,
+                    error=str(exc),
+                    actor=actor
+                )
+    
+    async def _cancel_order(self, client_oid: str):
+        """取消订单"""
+        order = self.orders.get(client_oid)
+        if not order:
+            return
+
+        broker_oid = order.get("broker_oid")
+        if not broker_oid:
+            return
+
+        # 调用券商特定的取消逻辑
+        success = await self._cancel_order_at_broker(broker_oid)
+        
+        if success:
+            order["status"] = OrderState.CANCELLED.value
+            await self._send_order_update(client_oid, OrderState.CANCELLED)
+            self.pending_orders.discard(client_oid)
+            
+            logger.info("Order cancelled", 
+                       adapter=self.adapter_name,
+                       client_oid=client_oid)
+    
+    async def _monitor_loop(self):
+        """监控循环"""
+        while self.running:
+            try:
+                await asyncio.sleep(5)  # 5秒检查一次
+
+                # 更新订单状态
+                await self._update_order_status_from_broker()
+
+                # 更新账户信息
+                await self._update_account_info_from_broker()
+
+                # 对账检查
+                await self._reconcile_orders()
+
+                self.last_monitor_time = datetime.now(timezone.utc)
+
+            except asyncio.CancelledError:
+                break
+            except Exception as e:
+                self.last_error = str(e)
+                logger.error("Monitor loop error", 
+                           adapter=self.adapter_name,
+                           error=str(e))
+
+    async def _reconcile_orders(self):
+        """订单对账"""
+        now = datetime.utcnow()
+        
+        for client_oid in list(self.pending_orders):
+            order = self.orders.get(client_oid)
+            if not order:
+                continue
+            
+            submit_time = datetime.fromisoformat(order.get('submit_time', now.isoformat()))
+            
+            # 超过10分钟未成交
+            if (now - submit_time).total_seconds() > 600:
+                logger.warning("Order timeout, cancelling",
+                             adapter=self.adapter_name,
+                             client_oid=client_oid)
+                await self._cancel_order(client_oid)
+    
+    def _health_status(self) -> Dict[str, Any]:
+        """健康状态检查"""
+        status = "healthy" if self.running else "starting"
+        if self.last_error:
+            status = "warning"
+
+        details: Dict[str, Any] = {
+            "service": f"{self.adapter_name}_adapter",
+            "running": self.running,
+            "trading_disabled": self.trading_disabled,
+            "pending_orders": len(self.pending_orders),
+            "open_orders": len(self.orders),
+            "last_order_event": self._format_dt(self.last_order_event),
+            "last_fill_event": self._format_dt(self.last_fill_event),
+            "last_monitor": self._format_dt(self.last_monitor_time),
+        }
+
+        if self.last_error:
+            details["last_error"] = self.last_error
+
+        filtered = {k: v for k, v in details.items() if v is not None}
+        filtered["status"] = status
+        return filtered
+
+    @staticmethod
+    def _format_dt(value: Optional[datetime]) -> Optional[str]:
+        if not value:
+            return None
+        if value.tzinfo is None:
+            value = value.replace(tzinfo=timezone.utc)
+        return value.astimezone(timezone.utc).isoformat()

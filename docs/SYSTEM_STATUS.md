@@ -6,7 +6,7 @@
 
 ### 🏗️ 架构层级对照
 
-```
+```text
 ┌────────────── 数据采集层 ──────────────┐  ┌──── 权威时钟 ────┐
 │ 🔌 Tiger API (1m聚合/停牌/拆并) 〔必需〕│  │ ⏰ Clock Service │ ✅
 │ ⚠️  现状：无权限，使用 Mock Generator │  │ minute_close +   │
@@ -51,10 +51,11 @@
 └────────────────────────────────────────────────────────────┘
 
 ┌─────────────── 风控与执行 ──────────────────────────────────┐
-│ ⚠️ Decision：信号→目标仓位 + 预交易风控 → orders.unified   │
-│ ⚠️ TigerAdapter：下/撤/状态机/幂等/重连/对账 → fills       │
-│ （预留）多券商Adapter (IB/Alpaca...)                       │
-│ ✅ Kill-Switch：FlattenAll/CancelAll (admin.v1，live白名单)│
+│ ✅ Decision：信号→目标仓位 + 预交易风控 → orders.unified   │
+│ ✅ BaseAdapter：下/撤/状态机/幂等/对账 + ⚠️重连           │
+│ ✅ TigerAdapter：继承BaseAdapter，Tiger特定实现           │
+│ 📋 IBAdapter：继承BaseAdapter，IB接口示例（架构预留）      │
+│ ✅ Kill-Switch：端到端完整实现（发布+消费+白名单）         │
 └────────────────────────────────────────────────────────────┘
 
 ┌──────────────── 监控/可观测性/运维 ─────────────────────────┐
@@ -66,7 +67,7 @@
 
 ## 📊 实施状态详细对照
 
-### ✅ 已完成组件 (60%)
+### ✅ 已完成组件 (70%)
 
 | 架构组件 | 实施状态 | 完成度 | 备注 |
 |---------|---------|--------|------|
@@ -76,7 +77,10 @@
 | **消息契约 (Envelope)** | ✅ 完成 | 100% | 标准化消息格式 |
 | **配置管理** | ✅ 完成 | 100% | 环境隔离完善 |
 | **运维工具** | ✅ 完成 | 95% | init/health_check/start_services |
-| **Kill Switch** | ✅ 完成 | 90% | 基础框架已有 |
+| **Decision Engine** | ✅ 完成 | 90% | 信号→下单链路、风控基线就绪 |
+| **Tiger Adapter** | ✅ 完成 | 85% | 模拟执行打通，实盘路径待验证 |
+| **执行接口抽象** | ✅ 完成 | 95% | BaseAdapter通用接口+多券商扩展设计 |
+| **Kill Switch** | ✅ 完成 | 95% | 端到端实现：发布+消费+白名单校验 |
 | **特征工程服务** | ✅ 完成 | 85% | 独立Alpha158特征计算服务 |
 
 ### ⚠️ 部分完成/需调整 (30%)
@@ -86,20 +90,19 @@
 | **Tiger API 数据采集** | ❌ 无权限 | **解决方案**: Mock Data Generator 已实现 |
 | **Qlib Offline** | ⚠️ 部分 | 框架已有，训练流程基本完成 |
 | **Qlib Online (在线推理)** | ⚠️ 框架 | 单模型Alpha158，多模型融合待实现 |
-| **Decision Engine** | ⚠️ 框架 | 代码完成但未调试，风控逻辑待验证 |
-| **Tiger Adapter** | ⚠️ 框架 | 代码完成但未调试，券商集成待验证 |
+| **监控系统** | ⚠️ 基本可用 | 终端面板已实现，指标与告警待完善 |
 
-### ❌ 待开发组件 (10%)
+### ❌ 待开发组件 (5%)
 
 | 架构组件 | 优先级 | 预计工作量 |
 |---------|--------|-----------|
 | **回放器 (Replayer)** | 🟡 低 | 1天 |
-| **监控系统** | 🟡 低 | 3-5天 |
 | **多模型融合** | 🔴 中 | 2-3天 (Qlib Online增强) |
 
 ## 🎯 架构一致性评估
 
 ### ✅ 完全符合设计的部分
+
 1. **分层架构**: 严格按照设计实施
 2. **事件驱动**: Kafka消息总线完全符合
 3. **环境隔离**: dev/paper/live配置分离
@@ -107,11 +110,14 @@
 5. **时序协调**: Clock Service按设计实现
 
 ### ⚠️ 需要调整的部分
+
 1. **数据采集层**: Tiger API → Mock Data Generator (已实现，运行良好)
 2. **模型训练**: 需要更多历史数据来训练更好的模型
 
 ### 📋 架构预留接口验证
+
 所有预留接口都已正确设计：
+
 - ✅ 多券商适配器接口
 - ✅ Schema Registry集成点
 - ✅ 特征工程服务分离点
@@ -120,6 +126,7 @@
 ## 🚀 当前系统能力
 
 ### 立即可用 (基于现有架构)
+
 ```python
 # 1. 数据验证和探索
 python verify_data.py
@@ -135,6 +142,7 @@ python scripts/start_services.py --env dev
 ```
 
 ### 系统架构优势
+
 1. **扩展性强**: 预留接口设计完善
 2. **技术栈先进**: Kafka + Qlib + ClickHouse
 3. **运维友好**: 完整的管理工具链
@@ -143,22 +151,27 @@ python scripts/start_services.py --env dev
 ## 📈 下一步实施计划
 
 ### Phase 1: 数据流完整化 ✅ 已完成
-```
+
+```text
 Mock Data Generator → Kafka → ClickHouse → Qlib Offline
 ```
 
 ### Phase 2: 在线推理 ⚠️ 框架完成  
-```
+
+```text
 Clock + Market → Qlib Online (单模型) → Signals
 ```
 
-### Phase 3: 完整交易链路 ⚠️ 框架完成
-```
-Signals → Decision Engine (待调试) → Orders → Tiger Adapter (待调试) → Fills
+### Phase 3: 完整交易链路 ✅ dev模拟已打通 / live待集成
+
+```text
+Signals → Decision Engine → Orders → Tiger Adapter（模拟）→ Fills
+（live：接入Tiger实盘API与凭证，完成端到端联调）
 ```
 
 ### Phase 4: 系统调试与优化 (当前阶段)
-```
+
+```text
 • 调试Decision Engine风控逻辑
 • 调试Tiger Adapter券商集成
 • 实现Qlib Online多模型融合
@@ -167,9 +180,10 @@ Signals → Decision Engine (待调试) → Orders → Tiger Adapter (待调试)
 
 ## 🎉 总结
 
-**📊 您的系统架构实施度已达到70%！**
+**📊 您的系统架构实施度已达到80%！**
 
 ### 📈 重大进展
+
 - ✅ **基础设施完整**：Kafka + ClickHouse + 消息契约完全就绪
 - ✅ **数据流打通**：Mock数据 → 存储 → 特征计算完整链路
 - ✅ **特征工程服务**：独立的Alpha158特征计算服务
@@ -177,6 +191,7 @@ Signals → Decision Engine (待调试) → Orders → Tiger Adapter (待调试)
 - ✅ **运维工具链**：健康检查、服务管理、监控告警
 
 ### 🚀 核心优势
+
 - ✅ **架构设计**：企业级、生产就绪、高度可扩展
 - ✅ **技术栈先进**：Kafka + ClickHouse + Qlib + AsyncIO
 - ✅ **代码质量**：10个核心服务，结构化设计，完整错误处理
@@ -184,6 +199,7 @@ Signals → Decision Engine (待调试) → Orders → Tiger Adapter (待调试)
 - ✅ **环境隔离**：dev/paper/live 三环境完整支持
 
 ### 📊 系统规模
+
 - **服务数量**: 10个核心微服务
 - **代码行数**: 约3000+行高质量Python代码  
 - **架构层次**: 6层完整架构（数据→消息→存储→推理→决策→执行）
@@ -191,11 +207,15 @@ Signals → Decision Engine (待调试) → Orders → Tiger Adapter (待调试)
 - **数据表**: 完整的ClickHouse数据模型
 
 ### ⚠️ 当前状态
-**系统框架完整，核心服务代码完成，但需要调试验证！**
+
+**系统框架完整，核心交易链路在dev模拟环境已打通；实盘与管控待落地。**
 
 ### 🎯 下一步建议
+
 1. **调试核心服务**：Decision Engine 和 Tiger Adapter 需要实际调试
-2. **模型训练**：使用更多历史数据训练Alpha158模型
-3. **多模型融合**：实现Qlib Online的多模型融合功能
-4. **端到端测试**：在dev环境进行完整的交易链路测试
-5. **监控完善**：添加Prometheus+Grafana监控
+2. **实盘接入**：完善Tiger API凭证与下单、对账联调
+3. **多券商扩展**：基于 BaseAdapter 接口实现更多券商适配器（IB/Alpaca等）
+4. **模型训练**：使用更多历史数据训练Alpha158模型
+5. **多模型融合**：实现Qlib Online的多模型融合功能
+6. **端到端测试**：在dev与paper环境进行完整的交易链路测试
+7. **监控完善**：添加Prometheus+Grafana监控

@@ -1,14 +1,17 @@
 """风控决策引擎"""
-import asyncio
-from datetime import datetime
-from typing import Dict, List, Optional, Set
-from dataclasses import dataclass
-import structlog
-from infrastructure.clickhouse.client import ClickHouseClient
 
+import asyncio
+import os
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import Any, Dict, List, Optional, Tuple
+
+import structlog
+
+from configs.base import MessageEnvelope, TradingConfig
+from infrastructure.clickhouse.client import create_client
 from infrastructure.kafka.consumer import AsyncConsumer
 from infrastructure.kafka.producer import AsyncProducer
-from configs.base import TradingConfig, MessageEnvelope
 
 logger = structlog.get_logger()
 
@@ -16,101 +19,286 @@ logger = structlog.get_logger()
 @dataclass
 class Position:
     """持仓信息"""
+
     symbol: str
-    quantity: int
-    avg_cost: float
-    market_value: float
-    unrealized_pnl: float
+    quantity: int = 0
+    avg_cost: float = 0.0
+    market_value: float = 0.0
+    unrealized_pnl: float = 0.0
+    realized_pnl: float = 0.0
+
+    @classmethod
+    def empty(cls, symbol: str) -> "Position":
+        return cls(symbol=symbol)
+
+    @property
+    def exposure(self) -> float:
+        return self.market_value
+
+    def apply_fill(self, side: str, quantity: int, price: float, commission: float = 0.0) -> float:
+        """根据成交更新持仓并返回实现盈亏"""
+
+        if quantity <= 0:
+            return 0.0
+
+        direction = 1 if side.lower() == "buy" else -1
+        remaining_qty = quantity
+        realized_pnl = 0.0
+
+        if self.quantity == 0 or self.quantity * direction >= 0:
+            total_quantity = abs(self.quantity) + remaining_qty
+            weighted_cost = self.avg_cost * abs(self.quantity) + price * remaining_qty
+            self.quantity += direction * remaining_qty
+            if total_quantity > 0:
+                self.avg_cost = weighted_cost / total_quantity
+        else:
+            existing_qty = abs(self.quantity)
+            closing_qty = min(existing_qty, remaining_qty)
+            realized_multiplier = 1 if self.quantity > 0 else -1
+            realized_pnl += (price - self.avg_cost) * closing_qty * realized_multiplier
+            self.quantity += direction * closing_qty
+            remaining_qty -= closing_qty
+
+            if self.quantity == 0:
+                self.avg_cost = 0.0
+
+            if remaining_qty > 0:
+                self.quantity = direction * remaining_qty
+                self.avg_cost = price
+
+        self.market_value = abs(self.quantity) * price
+        if self.quantity != 0:
+            self.unrealized_pnl = (price - self.avg_cost) * self.quantity
+        else:
+            self.unrealized_pnl = 0.0
+
+        realized_pnl -= commission
+        self.realized_pnl += realized_pnl
+        return realized_pnl
 
 
 @dataclass
 class RiskMetrics:
     """风险指标"""
-    total_exposure: float
-    max_drawdown: float
-    sharpe_ratio: float
-    var_95: float
+
+    total_exposure: float = 0.0
+    max_drawdown: float = 0.0
+    current_drawdown: float = 0.0
+    sharpe_ratio: float = 0.0
+    var_95: float = 0.0
+    equity: float = 0.0
+    realized_pnl: float = 0.0
+
+
+@dataclass
+class TradeSignal:
+    """标准化的交易信号"""
+
+    symbol: str
+    strategy: str
+    signal_type: str
+    signal_strength: float
+    target_position: Optional[float]
+    timestamp: datetime
+    score: float = 0.0
+    signal_id: str = ""
+    metadata: Dict[str, Any] = field(default_factory=dict)
+
+    @staticmethod
+    def _parse_timestamp(raw_value: Any, fallback: datetime) -> datetime:
+        if isinstance(raw_value, datetime):
+            return raw_value
+        if isinstance(raw_value, str):
+            try:
+                value = raw_value.strip()
+                if value.endswith("Z"):
+                    value = value[:-1] + "+00:00"
+                return datetime.fromisoformat(value)
+            except ValueError:
+                pass
+        return fallback
+
+    @classmethod
+    def from_envelope(cls, envelope: MessageEnvelope) -> "TradeSignal":
+        payload = envelope.payload or {}
+        symbol = payload.get("symbol")
+        if not symbol:
+            raise ValueError("Signal payload missing symbol")
+
+        strategy = payload.get("strategy") or payload.get("model") or "default"
+        raw_type = payload.get("signal_type") or payload.get("direction") or "hold"
+        signal_type = str(raw_type).lower()
+
+        strength = payload.get("signal_strength", payload.get("strength", 0.0))
+        try:
+            signal_strength = float(strength)
+        except (TypeError, ValueError):
+            signal_strength = 0.0
+
+        target_position = payload.get("target_position")
+        if target_position is not None:
+            try:
+                target_position = float(target_position)
+            except (TypeError, ValueError):
+                target_position = None
+
+        timestamp = cls._parse_timestamp(payload.get("timestamp"), envelope.event_time)
+
+        score_value = payload.get("score", signal_strength)
+        try:
+            score = float(score_value)
+        except (TypeError, ValueError):
+            score = 0.0
+
+        signal_id = payload.get("signal_id") or envelope.trace_id
+
+        metadata = {
+            key: value
+            for key, value in {
+                "model_version": payload.get("model_version"),
+                "features": payload.get("features"),
+                "scores": payload.get("scores"),
+            }.items()
+            if value is not None
+        }
+
+        return cls(
+            symbol=symbol,
+            strategy=strategy,
+            signal_type=signal_type,
+            signal_strength=signal_strength,
+            target_position=target_position,
+            timestamp=timestamp,
+            score=score,
+            signal_id=signal_id,
+            metadata=metadata,
+        )
+
+    def resolved_target(self, max_single: float) -> float:
+        if self.target_position is not None:
+            return self.target_position
+
+        direction = 0
+        if self.signal_type in {"long", "buy"}:
+            direction = 1
+        elif self.signal_type in {"short", "sell"}:
+            direction = -1
+        elif self.signal_type in {"close", "flat"}:
+            return 0.0
+        elif self.signal_strength != 0:
+            direction = 1 if self.signal_strength > 0 else -1
+
+        strength = min(abs(self.signal_strength), 1.0)
+        return direction * strength * max_single
+
+
+@dataclass
+class OrderIntent:
+    """订单意图"""
+
+    signal: TradeSignal
+    current_position: Position
+    target_quantity: int
+    order_quantity: int
+    side: str
+    price: float
+    notional: float
+
+    @property
+    def target_value(self) -> float:
+        return abs(self.target_quantity) * self.price
+
+    @property
+    def order_value(self) -> float:
+        return self.notional
+
+
+@dataclass
+class RiskCheckResult:
+    """风控检查结果"""
+
+    passed: bool
+    reason: str
+    context: Dict[str, Any] = field(default_factory=dict)
 
 
 class DecisionEngine:
-    """
-    风控决策引擎
-    
-    功能：
-    1. 信号转换为可执行订单
-    2. 预交易风控检查
-    3. 仓位管理和风险控制
-    4. 订单路由和优化
-    """
-    
+    """风控决策引擎"""
+
     def __init__(self, config: TradingConfig):
         self.config = config
-        
-        # Kafka 客户端
+
         self.producer = AsyncProducer(config)
         self.signal_consumer: Optional[AsyncConsumer] = None
-        
-        # ClickHouse 客户端
-        self.ch_client = ClickHouseClient(
+        self.fill_consumer: Optional[AsyncConsumer] = None
+
+        self.ch_client = create_client(
             host=config.env.clickhouse_host,
-            port=config.env.clickhouse_port,
+            port=config.env.clickhouse_http_port,
             database=config.env.clickhouse_database,
             username=config.env.clickhouse_user,
-            password=config.env.clickhouse_password
+            password=config.env.clickhouse_password,
         )
-        
-        # 风控配置
+
         self.risk_config = config.risk
-        
-        # 持仓管理
         self.positions: Dict[str, Position] = {}
-        self.total_capital = 1000000.0  # 总资金
-        self.available_capital = 1000000.0
-        
-        # 订单管理
-        self.pending_orders: Dict[str, Dict] = {}
+        self.total_capital = 1_000_000.0
+        self.available_capital = self.total_capital
+        self.pending_orders: Dict[str, Dict[str, Any]] = {}
         self.order_sequence = 0
-        
-        # 风险指标
-        self.risk_metrics = RiskMetrics(
-            total_exposure=0.0,
-            max_drawdown=0.0,
-            sharpe_ratio=0.0,
-            var_95=0.0
-        )
-        
-        # 交易统计
+
+        self.risk_metrics = RiskMetrics()
         self.daily_order_count = 0
         self.minute_order_count = 0
         self.last_minute_reset = datetime.utcnow()
-        
-        logger.info("Decision engine initialized")
-    
+        self.current_day = self.last_minute_reset.date()
+        self._peak_equity = self.total_capital
+
+        self.price_cache: Dict[str, Tuple[float, datetime]] = {}
+        self.signal_topics = self._resolve_signal_topics()
+
+        logger.info("Decision engine initialized", topics=self.signal_topics)
+
     async def start(self):
         """启动决策引擎"""
         await self.producer.start()
-        
-        # 加载持仓
         await self._load_positions()
-        
-        # 启动信号消费者
         await self._start_signal_consumer()
-        
-        # 启动风险监控
+        await self._start_fill_consumer()
         asyncio.create_task(self._risk_monitor_loop())
-        
         logger.info("Decision engine started")
-    
+
     async def stop(self):
         """停止决策引擎"""
         if self.signal_consumer:
             await self.signal_consumer.stop()
-        
+        if self.fill_consumer:
+            await self.fill_consumer.stop()
         await self.producer.stop()
         self.ch_client.disconnect()
-        
         logger.info("Decision engine stopped")
-    
+
+    def _resolve_signal_topics(self) -> List[str]:
+        override = os.getenv("TRADING_DECISION_STRATEGIES")
+        if override:
+            strategies = [item.strip() for item in override.split(",") if item.strip()]
+        elif self.config.risk.strategy_whitelist:
+            strategies = self.config.risk.strategy_whitelist
+        else:
+            strategies = ["momentum"]
+
+        topics: List[str] = []
+        for strategy in strategies:
+            topic = self.config.kafka_topics.format(
+                env=self.config.env.env,
+                topic_type="signals",
+                strategy=strategy,
+            )
+            if topic not in topics:
+                topics.append(topic)
+
+        return topics
+
     async def _load_positions(self):
         """从数据库加载持仓"""
         query = """
@@ -120,292 +308,442 @@ class DecisionEngine:
             SELECT max(timestamp) FROM trading.positions_snapshot
         )
         """
-        
+
         try:
             results = self.ch_client.execute(query)
-            
-            for row in results:
-                position = Position(
-                    symbol=row[0],
-                    quantity=row[1],
-                    avg_cost=row[2],
-                    market_value=row[3],
-                    unrealized_pnl=row[4]
-                )
-                self.positions[position.symbol] = position
-            
-            # 计算已用资金
-            self.available_capital = self.total_capital - sum(
-                p.market_value for p in self.positions.values()
+        except Exception as exc:
+            logger.warning("Failed to load positions", error=str(exc))
+            return
+
+        now = datetime.utcnow()
+        for row in results:
+            symbol = row[0]
+            position = Position(
+                symbol=symbol,
+                quantity=int(row[1] or 0),
+                avg_cost=float(row[2] or 0.0),
+                market_value=abs(float(row[3] or 0.0)),
+                unrealized_pnl=float(row[4] or 0.0),
             )
-            
-            logger.info(f"Loaded {len(self.positions)} positions")
-            
-        except Exception as e:
-            logger.error("Failed to load positions", error=str(e))
-    
+            self.positions[symbol] = position
+            if position.quantity != 0 and position.avg_cost > 0:
+                self.price_cache[symbol] = (position.avg_cost, now)
+
+        self._recalculate_capital()
+        self._update_equity_metrics()
+        logger.info("Loaded positions", count=len(self.positions))
+
     async def _start_signal_consumer(self):
         """启动信号消费者"""
-        signal_topic = self.config.kafka_topics.format(
-            env=self.config.env.env,
-            topic_type='signals',
-            strategy='all'  # 订阅所有策略信号
-        )
-        
+        if not self.signal_topics:
+            logger.error("No signal topics configured for decision engine")
+            return
+
         self.signal_consumer = AsyncConsumer(
             self.config,
-            [signal_topic],
+            self.signal_topics,
             "decision_engine",
-            self._handle_signal
+            self._handle_signal,
         )
-        
         await self.signal_consumer.start()
-    
+
+    async def _start_fill_consumer(self):
+        """启动成交消费者"""
+        fill_topic = self.config.kafka_topics.format(
+            env=self.config.env.env,
+            topic_type="fills",
+        )
+        self.fill_consumer = AsyncConsumer(
+            self.config,
+            [fill_topic],
+            "decision_engine_fills",
+            self._handle_fill_event,
+        )
+        await self.fill_consumer.start()
+
     async def _handle_signal(self, envelope: MessageEnvelope):
         """处理交易信号"""
         try:
-            signal = envelope.payload
-            
-            logger.info("Signal received",
-                       symbol=signal['symbol'],
-                       type=signal['signal_type'],
-                       strength=signal['signal_strength'])
-            
-            # 风控检查
-            risk_check = await self._pre_trade_risk_check(signal)
-            if not risk_check['passed']:
-                logger.warning("Risk check failed",
-                             symbol=signal['symbol'],
-                             reason=risk_check['reason'])
-                return
-            
-            # 生成订单
-            order = await self._generate_order(signal)
-            if order:
-                # 发送订单
-                await self._send_order(order)
-                
-        except Exception as e:
-            logger.error("Failed to handle signal", error=str(e))
-    
-    async def _pre_trade_risk_check(self, signal: Dict) -> Dict:
-        """预交易风控检查"""
-        symbol = signal['symbol']
-        target_position = signal['target_position']
-        
-        # 1. 检查黑名单
+            signal = TradeSignal.from_envelope(envelope)
+        except ValueError as exc:
+            logger.error("Invalid signal received", error=str(exc))
+            return
+
+        if (
+            self.risk_config.strategy_whitelist
+            and signal.strategy not in self.risk_config.strategy_whitelist
+        ):
+            logger.debug(
+                "Signal strategy not whitelisted",
+                symbol=signal.symbol,
+                strategy=signal.strategy,
+            )
+            return
+
+        price = self._get_current_price(signal.symbol)
+        intent = self._build_order_intent(signal, price)
+        if not intent:
+            logger.debug("No actionable order", symbol=signal.symbol)
+            return
+
+        risk_result = self._pre_trade_risk_check(intent)
+        if not risk_result.passed:
+            logger.warning(
+                "Risk check blocked order",
+                symbol=signal.symbol,
+                reason=risk_result.reason,
+                context=risk_result.context,
+            )
+            return
+
+        order = self._create_order_payload(intent)
+        await self._send_order(order, trace_id=signal.signal_id or envelope.trace_id)
+
+    def _build_order_intent(self, signal: TradeSignal, price: float) -> Optional[OrderIntent]:
+        if price <= 0:
+            return None
+
+        target_ratio = signal.resolved_target(self.risk_config.max_position_single)
+        signal.target_position = target_ratio
+
+        current_position = self.positions.get(
+            signal.symbol, Position.empty(signal.symbol)
+        )
+
+        target_shares = target_ratio * self.total_capital / price
+        target_quantity = int(round(target_shares))
+        if target_quantity == 0 and abs(target_ratio) > 0:
+            target_quantity = 1 if target_ratio > 0 else -1
+
+        order_quantity = target_quantity - current_position.quantity
+        if order_quantity == 0:
+            return None
+
+        side = "buy" if order_quantity > 0 else "sell"
+        order_size = abs(order_quantity)
+        if order_size < 1:
+            return None
+
+        notional = order_size * price
+        return OrderIntent(
+            signal=signal,
+            current_position=current_position,
+            target_quantity=target_quantity,
+            order_quantity=order_quantity,
+            side=side,
+            price=price,
+            notional=notional,
+        )
+
+    def _pre_trade_risk_check(self, intent: OrderIntent) -> RiskCheckResult:
+        symbol = intent.signal.symbol
+
         if symbol in self.risk_config.symbol_blacklist:
-            return {"passed": False, "reason": "Symbol in blacklist"}
-        
-        # 2. 检查白名单
+            return RiskCheckResult(False, "Symbol in blacklist", {"symbol": symbol})
+
         if self.risk_config.symbol_whitelist and symbol not in self.risk_config.symbol_whitelist:
-            return {"passed": False, "reason": "Symbol not in whitelist"}
-        
-        # 3. 检查单股仓位限制
-        current_position = self.positions.get(symbol, Position(symbol, 0, 0, 0, 0))
-        new_position_value = abs(target_position) * self.total_capital
-        
-        if new_position_value > self.risk_config.max_position_single * self.total_capital:
-            return {"passed": False, "reason": "Exceeds single position limit"}
-        
-        # 4. 检查总仓位限制
-        total_exposure = sum(p.market_value for p in self.positions.values())
-        if total_exposure + new_position_value > self.risk_config.max_position_total * self.total_capital:
-            return {"passed": False, "reason": "Exceeds total position limit"}
-        
-        # 5. 检查回撤限制
-        if self.risk_metrics.max_drawdown > self.risk_config.max_drawdown_pct:
-            return {"passed": False, "reason": "Max drawdown exceeded"}
-        
-        # 6. 检查订单频率限制
-        if await self._check_order_frequency():
-            return {"passed": False, "reason": "Order frequency limit exceeded"}
-        
-        # 7. 检查资金可用性
-        if new_position_value > self.available_capital:
-            return {"passed": False, "reason": "Insufficient capital"}
-        
-        return {"passed": True, "reason": "All checks passed"}
-    
-    async def _check_order_frequency(self) -> bool:
-        """检查订单频率"""
+            return RiskCheckResult(False, "Symbol not in whitelist", {"symbol": symbol})
+
+        if any(order.get("symbol") == symbol for order in self.pending_orders.values()):
+            return RiskCheckResult(False, "Existing pending order", {"symbol": symbol})
+
+        freq_reason = self._check_order_frequency()
+        if freq_reason:
+            return RiskCheckResult(False, freq_reason)
+
+        single_limit = self.risk_config.max_position_single * self.total_capital
+        projected_symbol_value = intent.target_value
+        if projected_symbol_value > single_limit + 1e-6:
+            return RiskCheckResult(
+                False,
+                "Exceeds single position limit",
+                {"projected": projected_symbol_value, "limit": single_limit},
+            )
+
+        total_exposure = sum(position.market_value for position in self.positions.values())
+        current_symbol_exposure = intent.current_position.market_value
+        projected_total_exposure = total_exposure - current_symbol_exposure + projected_symbol_value
+        total_limit = self.risk_config.max_position_total * self.total_capital
+        if projected_total_exposure > total_limit + 1e-6:
+            return RiskCheckResult(
+                False,
+                "Exceeds total exposure limit",
+                {"projected": projected_total_exposure, "limit": total_limit},
+            )
+
+        if intent.side == "buy" and intent.notional > self.available_capital:
+            return RiskCheckResult(
+                False,
+                "Insufficient capital",
+                {"required": intent.notional, "available": self.available_capital},
+            )
+
+        if self.risk_metrics.current_drawdown > self.risk_config.max_drawdown_pct:
+            return RiskCheckResult(
+                False,
+                "Drawdown limit exceeded",
+                {
+                    "current": self.risk_metrics.current_drawdown,
+                    "limit": self.risk_config.max_drawdown_pct,
+                },
+            )
+
+        return RiskCheckResult(True, "passed", {"projected_notional": projected_symbol_value})
+
+    def _check_order_frequency(self) -> Optional[str]:
         now = datetime.utcnow()
-        
-        # 重置分钟计数器
-        if (now - self.last_minute_reset).total_seconds() > 60:
+        if (now - self.last_minute_reset).total_seconds() >= 60:
             self.minute_order_count = 0
             self.last_minute_reset = now
-        
-        # 检查每分钟限制
+
+        if now.date() != self.current_day:
+            self.daily_order_count = 0
+            self.current_day = now.date()
+
         if self.minute_order_count >= self.risk_config.max_orders_per_minute:
-            return True
-        
-        # 检查每日限制
+            return "Order frequency limit exceeded (per minute)"
+
         if self.daily_order_count >= self.risk_config.max_orders_per_day:
-            return True
-        
-        return False
-    
-    async def _generate_order(self, signal: Dict) -> Optional[Dict]:
-        """生成订单"""
-        symbol = signal['symbol']
-        signal_type = signal['signal_type']
-        target_position = signal['target_position']
-        
-        # 获取当前持仓
-        current_position = self.positions.get(symbol, Position(symbol, 0, 0, 0, 0))
-        
-        # 计算目标数量
-        target_quantity = int(target_position * self.total_capital / self._get_current_price(symbol))
-        quantity_diff = target_quantity - current_position.quantity
-        
-        if abs(quantity_diff) < 1:
-            return None  # 数量太小，不下单
-        
-        # 生成订单
-        order = {
-            "client_oid": self._generate_order_id(),
-            "symbol": symbol,
-            "side": "buy" if quantity_diff > 0 else "sell",
-            "order_type": "market",  # 简化：使用市价单
-            "quantity": abs(quantity_diff),
-            "strategy": signal.get('strategy', 'unknown'),
-            "signal_id": signal.get('trace_id', ''),
-            "signal_strength": signal['signal_strength'],
-            "create_time": datetime.utcnow().isoformat()
-        }
-        
-        # 更新计数器
+            return "Order frequency limit exceeded (per day)"
+
+        return None
+
+    def _increment_order_counters(self):
+        now = datetime.utcnow()
+        if (now - self.last_minute_reset).total_seconds() >= 60:
+            self.minute_order_count = 0
+            self.last_minute_reset = now
+
+        if now.date() != self.current_day:
+            self.daily_order_count = 0
+            self.current_day = now.date()
+
         self.minute_order_count += 1
         self.daily_order_count += 1
-        
+
+    def _create_order_payload(self, intent: OrderIntent) -> Dict[str, Any]:
+        now = datetime.utcnow()
+        client_oid = self._generate_order_id()
+        quantity = abs(intent.order_quantity)
+        order = {
+            "client_oid": client_oid,
+            "symbol": intent.signal.symbol,
+            "side": intent.side,
+            "order_type": "market",
+            "quantity": quantity,
+            "price": round(intent.price, 4),
+            "notional": round(intent.notional, 2),
+            "target_quantity": intent.target_quantity,
+            "target_position": round(intent.signal.target_position or 0.0, 4),
+            "strategy": intent.signal.strategy,
+            "signal_id": intent.signal.signal_id,
+            "signal_strength": intent.signal.signal_strength,
+            "signal_timestamp": intent.signal.timestamp.isoformat(),
+            "status": "pending",
+            "create_time": now.isoformat(),
+        }
+
+        if intent.signal.metadata:
+            order["metadata"] = intent.signal.metadata
+
         return order
-    
+
+    async def _send_order(self, order: Dict[str, Any], trace_id: Optional[str] = None):
+        topic = self.config.kafka_topics.format(
+            env=self.config.env.env,
+            topic_type="orders",
+        )
+
+        await self.producer.send_message(
+            topic=topic,
+            payload=order,
+            key=order["symbol"],
+            source="decision_engine",
+            trace_id=trace_id,
+        )
+
+        self.pending_orders[order["client_oid"]] = order
+        self._increment_order_counters()
+
+        logger.info(
+            "Order sent",
+            client_oid=order["client_oid"],
+            symbol=order["symbol"],
+            side=order["side"],
+            quantity=order["quantity"],
+            target_position=order.get("target_position"),
+        )
+
     def _generate_order_id(self) -> str:
-        """生成订单ID"""
         self.order_sequence += 1
         return f"ORD_{datetime.utcnow().strftime('%Y%m%d')}_{self.order_sequence:06d}"
-    
+
     def _get_current_price(self, symbol: str) -> float:
-        """获取当前价格"""
-        # 简化：从最新市场数据获取
+        now = datetime.utcnow()
+        cached = self.price_cache.get(symbol)
+        if cached and (now - cached[1]).total_seconds() < 60:
+            return cached[0]
+
         query = f"""
         SELECT close FROM market.bars_1m_core
         WHERE symbol = '{symbol}'
         ORDER BY timestamp DESC
         LIMIT 1
         """
-        
+
         try:
             result = self.ch_client.execute(query)
             if result:
-                return float(result[0][0])
-        except Exception as e:
-            logger.error(f"Failed to get price for {symbol}", error=str(e))
-        
-        return 100.0  # 默认价格
-    
-    async def _send_order(self, order: Dict):
-        """发送订单"""
-        topic = self.config.kafka_topics.format(
-            env=self.config.env.env,
-            topic_type='orders'
-        )
-        
-        await self.producer.send_message(
-            topic=topic,
-            payload=order,
-            key=order['symbol'],
-            source="decision_engine"
-        )
-        
-        # 记录待处理订单
-        self.pending_orders[order['client_oid']] = order
-        
-        logger.info("Order sent",
-                   client_oid=order['client_oid'],
-                   symbol=order['symbol'],
-                   side=order['side'],
-                   quantity=order['quantity'])
-    
+                price = float(result[0][0])
+                self.price_cache[symbol] = (price, now)
+                return price
+        except Exception as exc:
+            logger.warning("Failed to get price", symbol=symbol, error=str(exc))
+
+        default_price = 100.0
+        self.price_cache[symbol] = (default_price, now)
+        return default_price
+
     async def _risk_monitor_loop(self):
-        """风险监控循环"""
         while True:
             try:
-                await asyncio.sleep(60)  # 每分钟检查一次
-                
-                # 更新风险指标
+                await asyncio.sleep(60)
                 await self._update_risk_metrics()
-                
-                # 检查止损
                 await self._check_stop_loss()
-                
-                # 检查异常
                 await self._check_anomalies()
-                
-            except Exception as e:
-                logger.error("Risk monitor error", error=str(e))
-    
+            except asyncio.CancelledError:
+                break
+            except Exception as exc:
+                logger.error("Risk monitor error", error=str(exc))
+
     async def _update_risk_metrics(self):
-        """更新风险指标"""
-        # 计算总暴露
-        self.risk_metrics.total_exposure = sum(
-            p.market_value for p in self.positions.values()
-        ) / self.total_capital
-        
-        # 计算回撤
-        total_pnl = sum(p.unrealized_pnl for p in self.positions.values())
-        if total_pnl < 0:
-            self.risk_metrics.max_drawdown = abs(total_pnl) / self.total_capital
-        
-        logger.info("Risk metrics updated",
-                   exposure=self.risk_metrics.total_exposure,
-                   drawdown=self.risk_metrics.max_drawdown)
-    
+        self._recalculate_capital()
+        self._update_equity_metrics()
+        logger.debug(
+            "Risk metrics updated",
+            exposure=self.risk_metrics.total_exposure,
+            drawdown=self.risk_metrics.current_drawdown,
+            equity=self.risk_metrics.equity,
+        )
+
     async def _check_stop_loss(self):
-        """检查止损"""
-        for symbol, position in self.positions.items():
-            loss_pct = -position.unrealized_pnl / (position.quantity * position.avg_cost)
-            
-            if loss_pct > self.risk_config.stop_loss_pct:
-                # 触发止损
-                await self._trigger_stop_loss(symbol, position)
-    
+        for position in list(self.positions.values()):
+            if position.quantity == 0 or position.avg_cost == 0:
+                continue
+
+            basis = abs(position.quantity) * position.avg_cost
+            if basis <= 0:
+                continue
+
+            loss_pct = max(0.0, -position.unrealized_pnl / basis)
+            if loss_pct >= self.risk_config.stop_loss_pct:
+                await self._trigger_stop_loss(position.symbol, position)
+
     async def _trigger_stop_loss(self, symbol: str, position: Position):
-        """触发止损"""
-        stop_loss_order = {
+        if position.quantity == 0:
+            return
+
+        stop_order = {
             "client_oid": self._generate_order_id(),
             "symbol": symbol,
             "side": "sell" if position.quantity > 0 else "buy",
             "order_type": "market",
             "quantity": abs(position.quantity),
             "reason": "stop_loss",
-            "create_time": datetime.utcnow().isoformat()
+            "strategy": "risk_guard",
+            "target_position": 0.0,
+            "create_time": datetime.utcnow().isoformat(),
         }
-        
-        await self._send_order(stop_loss_order)
-        
-        logger.warning("Stop loss triggered",
-                      symbol=symbol,
-                      loss_pct=position.unrealized_pnl / (position.quantity * position.avg_cost))
-    
-    async def _check_anomalies(self):
-        """检查异常情况"""
-        # 检查未成交订单
-        for oid, order in list(self.pending_orders.items()):
-            order_time = datetime.fromisoformat(order['create_time'])
-            if (datetime.utcnow() - order_time).total_seconds() > 300:  # 5分钟未成交
-                logger.warning("Order timeout", client_oid=oid)
-                del self.pending_orders[oid]
 
+        await self._send_order(stop_order)
+
+        logger.warning(
+            "Stop loss triggered",
+            symbol=symbol,
+            quantity=position.quantity,
+            loss_pct=self.risk_config.stop_loss_pct,
+        )
+
+    async def _check_anomalies(self):
+        now = datetime.utcnow()
+        for oid, order in list(self.pending_orders.items()):
+            try:
+                order_time = datetime.fromisoformat(order.get("create_time", now.isoformat()))
+            except ValueError:
+                order_time = now
+
+            if (now - order_time).total_seconds() > 300:
+                logger.warning("Order timeout detected", client_oid=oid, symbol=order.get("symbol"))
+
+    async def _handle_fill_event(self, envelope: MessageEnvelope):
+        fill = envelope.payload or {}
+        symbol = fill.get("symbol")
+        client_oid = fill.get("client_oid")
+        side = (fill.get("side") or "").lower()
+        quantity = int(fill.get("fill_quantity", 0) or 0)
+        price = float(fill.get("fill_price", 0) or 0.0)
+        commission = float(fill.get("commission", 0) or 0.0)
+
+        if not symbol or quantity <= 0 or price <= 0 or side not in {"buy", "sell"}:
+            logger.debug("Ignored fill", symbol=symbol, side=side, quantity=quantity, price=price)
+            return
+
+        position = self.positions.get(symbol, Position.empty(symbol))
+        realized = position.apply_fill(side, quantity, price, commission)
+
+        if position.quantity == 0:
+            self.positions.pop(symbol, None)
+        else:
+            self.positions[symbol] = position
+
+        if client_oid and client_oid in self.pending_orders:
+            self.pending_orders.pop(client_oid, None)
+
+        self.price_cache[symbol] = (price, datetime.utcnow())
+
+        self._recalculate_capital()
+        self._update_equity_metrics()
+        self.risk_metrics.realized_pnl += realized
+
+        logger.info(
+            "Position updated from fill",
+            symbol=symbol,
+            quantity=position.quantity,
+            avg_cost=position.avg_cost,
+            market_value=position.market_value,
+            available_capital=self.available_capital,
+            realized_pnl=realized,
+        )
+
+    def _recalculate_capital(self):
+        used_capital = sum(position.market_value for position in self.positions.values())
+        self.available_capital = max(self.total_capital - used_capital, 0.0)
+
+    def _update_equity_metrics(self):
+        exposure = sum(position.market_value for position in self.positions.values())
+        portfolio_value = self.available_capital + exposure
+        self.risk_metrics.total_exposure = (
+            exposure / self.total_capital if self.total_capital else 0.0
+        )
+        self.risk_metrics.equity = portfolio_value
+        self._peak_equity = max(self._peak_equity, portfolio_value)
+
+        if self._peak_equity > 0:
+            drawdown = (self._peak_equity - portfolio_value) / self._peak_equity
+        else:
+            drawdown = 0.0
+
+        self.risk_metrics.current_drawdown = max(drawdown, 0.0)
+        self.risk_metrics.max_drawdown = max(
+            self.risk_metrics.max_drawdown, self.risk_metrics.current_drawdown
+        )
 
 async def main():
-    """主函数"""
     config = TradingConfig.load()
     config.service.name = "decision_engine"
-    
+
     engine = DecisionEngine(config)
-    
+
     try:
         await engine.start()
         while True:
@@ -425,11 +763,11 @@ if __name__ == "__main__":
             structlog.processors.TimeStamper(fmt="iso"),
             structlog.processors.StackInfoRenderer(),
             structlog.processors.format_exc_info,
-            structlog.dev.ConsoleRenderer()
+            structlog.dev.ConsoleRenderer(),
         ],
         context_class=dict,
         logger_factory=structlog.stdlib.LoggerFactory(),
         cache_logger_on_first_use=True,
     )
-    
+
     asyncio.run(main())

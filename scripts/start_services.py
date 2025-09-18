@@ -38,6 +38,7 @@ logger = structlog.get_logger()
 @dataclass
 class ServiceConfig:
     """服务配置"""
+
     name: str
     module_path: str
     port: int
@@ -46,6 +47,10 @@ class ServiceConfig:
     health_check_endpoint: Optional[str] = None
     env_vars: Dict[str, str] = None
     priority: int = 0  # 启动优先级，数字越小优先级越高
+    startup_grace_period: int = 3
+    health_check_retries: int = 10
+    health_check_interval: float = 2.0
+    health_check_timeout: float = 2.0
 
 
 class ServiceManager:
@@ -75,7 +80,11 @@ class ServiceManager:
                 port=8001,
                 dependencies=[],
                 priority=1,
-                health_check_endpoint="http://localhost:8001/health"
+                health_check_endpoint="http://localhost:8001/health",
+                startup_grace_period=3,
+                health_check_retries=20,
+                health_check_interval=1.0,
+                health_check_timeout=2.0,
             ),
             # "tiger_collector": ServiceConfig(
             #     name="Tiger Collector",
@@ -91,7 +100,8 @@ class ServiceManager:
                 port=8002,
                 dependencies=["clock"],
                 priority=2,
-                health_check_endpoint=None  # Mock服务没有HTTP端点
+                health_check_endpoint=None,  # Mock服务没有HTTP端点
+                startup_grace_period=3,
             ),
             "qlib_online": ServiceConfig(
                 name="Qlib Online Service",
@@ -99,7 +109,11 @@ class ServiceManager:
                 port=8003,
                 dependencies=["clock"],
                 priority=3,
-                health_check_endpoint="http://localhost:8003/health"
+                health_check_endpoint="http://localhost:8003/health",
+                startup_grace_period=10,
+                health_check_retries=90,
+                health_check_interval=2.0,
+                health_check_timeout=5.0,
             ),
             "decision_engine": ServiceConfig(
                 name="Decision Engine",
@@ -107,7 +121,11 @@ class ServiceManager:
                 port=8004,
                 dependencies=["qlib_online"],
                 priority=4,
-                health_check_endpoint="http://localhost:8004/health"
+                health_check_endpoint="http://localhost:8004/health",
+                startup_grace_period=5,
+                health_check_retries=60,
+                health_check_interval=2.0,
+                health_check_timeout=5.0,
             ),
             "tiger_adapter": ServiceConfig(
                 name="Tiger Adapter",
@@ -115,7 +133,11 @@ class ServiceManager:
                 port=8005,
                 dependencies=["decision_engine"],
                 priority=5,
-                health_check_endpoint="http://localhost:8005/health"
+                health_check_endpoint="http://localhost:8005/health",
+                startup_grace_period=5,
+                health_check_retries=60,
+                health_check_interval=2.0,
+                health_check_timeout=5.0,
             )
         }
     
@@ -227,7 +249,13 @@ class ServiceManager:
             if dep not in self.processes or self.processes[dep].poll() is not None:
                 logger.error(f"{config.name} dependency '{dep}' is not running")
                 return False
-        
+
+        if not self._ensure_port_available(config.port):
+            logger.error(
+                f"Port {config.port} is already in use and could not be released."
+            )
+            return False
+
         # 准备环境变量
         env = os.environ.copy()
         env['TRADING_ENV'] = self.env
@@ -262,20 +290,20 @@ class ServiceManager:
                 )
             
             self.processes[service_id] = process
-            
+
             # 等待服务启动
-            time.sleep(3)
-            
+            time.sleep(max(0, config.startup_grace_period))
+
             # 检查进程是否还在运行
             if process.poll() is not None:
                 logger.error(f"{config.name} failed to start. Check logs: {log_file}")
                 return False
-            
+
             # 健康检查
             if config.health_check_endpoint and not self._health_check(config):
                 logger.warning(f"{config.name} started but health check failed")
                 # 继续运行，因为服务可能需要更多时间初始化
-            
+
             logger.info(f"✅ {config.name} started successfully (PID: {process.pid})")
             return True
             
@@ -283,25 +311,134 @@ class ServiceManager:
             logger.error(f"Failed to start {config.name}: {e}")
             return False
     
-    def _health_check(self, config: ServiceConfig, max_retries: int = 10) -> bool:
+    def _health_check(self, config: ServiceConfig) -> bool:
         """服务健康检查"""
         if not config.health_check_endpoint:
             return True
-        
+
         import requests
-        
-        for i in range(max_retries):
+
+        retries = max(1, int(config.health_check_retries))
+
+        for i in range(retries):
             try:
-                response = requests.get(config.health_check_endpoint, timeout=2)
+                response = requests.get(
+                    config.health_check_endpoint,
+                    timeout=config.health_check_timeout,
+                )
                 if response.status_code == 200:
                     return True
-            except:
-                pass
-            
-            if i < max_retries - 1:
-                time.sleep(2)
-        
+            except Exception as exc:
+                if self.verbose:
+                    logger.debug(
+                        "Health check attempt failed",
+                        service=config.name,
+                        attempt=i + 1,
+                        error=str(exc),
+                    )
+
+            if i < retries - 1:
+                time.sleep(config.health_check_interval)
+
         return False
+
+    def _find_processes_using_port(self, port: int) -> List[psutil.Process]:
+        """查找占用指定端口的进程"""
+        processes: Dict[int, psutil.Process] = {}
+
+        try:
+            for conn in psutil.net_connections(kind="inet"):
+                if not conn.laddr:
+                    continue
+                if conn.laddr.port != port:
+                    continue
+
+                pid = conn.pid
+                if not pid or pid == os.getpid():
+                    continue
+
+                try:
+                    processes[pid] = psutil.Process(pid)
+                except (psutil.NoSuchProcess, psutil.AccessDenied):
+                    continue
+        except Exception as exc:  # pragma: no cover - 仅记录日志
+            logger.warning(
+                "Failed to inspect network connections",
+                port=port,
+                error=str(exc),
+            )
+
+        return list(processes.values())
+
+    def _ensure_port_available(self, port: int, wait_timeout: float = 5.0) -> bool:
+        """确保端口可用，如被占用则强制释放"""
+
+        offenders = self._find_processes_using_port(port)
+        if not offenders:
+            return True
+
+        logger.warning(
+            "Port already in use, attempting to terminate existing processes",
+            port=port,
+            offenders=[proc.pid for proc in offenders],
+        )
+
+        for proc in offenders:
+            try:
+                logger.warning(
+                    "Terminating process occupying port",
+                    port=port,
+                    pid=proc.pid,
+                    name=proc.name(),
+                )
+                proc.terminate()
+            except psutil.NoSuchProcess:
+                continue
+            except psutil.AccessDenied as exc:
+                logger.error(
+                    "Access denied when terminating process",
+                    port=port,
+                    pid=proc.pid,
+                    error=str(exc),
+                )
+                return False
+
+        deadline = time.time() + wait_timeout
+        for proc in offenders:
+            try:
+                remaining = max(0.0, deadline - time.time())
+                if remaining > 0:
+                    proc.wait(timeout=remaining)
+            except (psutil.NoSuchProcess, psutil.TimeoutExpired):
+                pass
+
+        still_running = self._find_processes_using_port(port)
+        for proc in still_running:
+            try:
+                logger.warning(
+                    "Force killing process occupying port",
+                    port=port,
+                    pid=proc.pid,
+                    name=proc.name(),
+                )
+                proc.kill()
+                proc.wait(timeout=3)
+            except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.TimeoutExpired) as exc:
+                logger.error(
+                    "Failed to force kill process",
+                    port=port,
+                    pid=proc.pid,
+                    error=str(exc),
+                )
+
+        if self._find_processes_using_port(port):
+            logger.error("Unable to release port", port=port)
+            return False
+
+        # 等待端口彻底释放
+        time.sleep(0.2)
+        logger.info("Port released", port=port)
+        return True
     
     def stop_service(self, service_id: str, timeout: int = 10) -> bool:
         """停止单个服务"""

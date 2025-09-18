@@ -12,6 +12,7 @@ from configs.base import MessageEnvelope, TradingConfig
 from infrastructure.clickhouse.client import create_client
 from infrastructure.kafka.consumer import AsyncConsumer
 from infrastructure.kafka.producer import AsyncProducer
+from services.common.health import HealthReporter
 
 logger = structlog.get_logger()
 
@@ -257,26 +258,66 @@ class DecisionEngine:
         self.price_cache: Dict[str, Tuple[float, datetime]] = {}
         self.signal_topics = self._resolve_signal_topics()
 
+        self._service_port = int(os.getenv("SERVICE_PORT", "8004"))
+        self._health = HealthReporter("decision_engine")
+
         logger.info("Decision engine initialized", topics=self.signal_topics)
 
     async def start(self):
         """启动决策引擎"""
-        await self.producer.start()
-        await self._load_positions()
-        await self._start_signal_consumer()
-        await self._start_fill_consumer()
-        asyncio.create_task(self._risk_monitor_loop())
-        logger.info("Decision engine started")
+        await self._health.start(self._service_port)
+        await self._health.set_status("starting", details={"step": "initializing"})
+
+        try:
+            await self.producer.start()
+            await self._health.set_status("starting", details={"step": "load_positions"})
+            await self._load_positions()
+
+            await self._health.set_status("starting", details={"step": "start_signal_consumer"})
+            await self._start_signal_consumer()
+
+            await self._health.set_status("starting", details={"step": "start_fill_consumer"})
+            await self._start_fill_consumer()
+
+            asyncio.create_task(self._risk_monitor_loop())
+
+            await self._health.set_status(
+                "healthy",
+                details={
+                    "topics": self.signal_topics,
+                    "positions": len(self.positions),
+                    "available_capital": self.available_capital,
+                    "consumers": {
+                        "signal": bool(self.signal_consumer),
+                        "fill": bool(self.fill_consumer),
+                    },
+                },
+            )
+
+            logger.info("Decision engine started")
+        except Exception as exc:
+            await self._health.set_status(
+                "error",
+                details={"step": "startup"},
+                error=str(exc),
+            )
+            raise
 
     async def stop(self):
         """停止决策引擎"""
-        if self.signal_consumer:
-            await self.signal_consumer.stop()
-        if self.fill_consumer:
-            await self.fill_consumer.stop()
-        await self.producer.stop()
-        self.ch_client.disconnect()
-        logger.info("Decision engine stopped")
+        await self._health.set_status("stopping", details={"step": "shutdown"})
+
+        try:
+            if self.signal_consumer:
+                await self.signal_consumer.stop()
+            if self.fill_consumer:
+                await self.fill_consumer.stop()
+            await self.producer.stop()
+            self.ch_client.disconnect()
+        finally:
+            await self._health.set_status("stopped", details={"step": "shutdown"})
+            await self._health.stop()
+            logger.info("Decision engine stopped")
 
     def _resolve_signal_topics(self) -> List[str]:
         override = os.getenv("TRADING_DECISION_STRATEGIES")

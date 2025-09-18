@@ -16,6 +16,7 @@ from infrastructure.kafka.producer import AsyncProducer
 from configs.base import TradingConfig, MessageEnvelope
 from configs.tiger_config import create_tiger_client_config
 from infrastructure.clickhouse.client import create_client
+from services.common.health import HealthReporter
 
 logger = structlog.get_logger()
 
@@ -105,6 +106,10 @@ class TigerAdapter:
         self._monitor_task: Optional[asyncio.Task] = None
         self._last_account_refresh: float = 0.0
 
+        self._service_port = int(os.getenv("SERVICE_PORT", "8005"))
+        self._health = HealthReporter("tiger_adapter")
+        self._order_topic: Optional[str] = None
+
         logger.info(
             "Tiger adapter initialized",
             env=config.env.env,
@@ -114,36 +119,69 @@ class TigerAdapter:
     
     async def start(self):
         """启动适配器"""
-        await self.producer.start()
+        await self._health.start(self._service_port)
+        await self._health.set_status("starting", details={"step": "initializing"})
 
-        # 获取账户信息
-        if self.use_tiger_api:
-            await self._update_account_info()
-        elif self.account_info is None:
-            self.account_info = dict(self._paper_account_template)
+        try:
+            await self.producer.start()
 
-        # 启动订单消费者
-        await self._start_order_consumer()
+            await self._health.set_status("starting", details={"step": "account"})
+            # 获取账户信息
+            if self.use_tiger_api:
+                await self._update_account_info()
+            elif self.account_info is None:
+                self.account_info = dict(self._paper_account_template)
 
-        # 启动监控任务
-        self.running = True
-        self._monitor_task = asyncio.create_task(self._monitor_loop())
-        
-        logger.info("Tiger adapter started")
-    
+            await self._health.set_status("starting", details={"step": "orders_consumer"})
+            # 启动订单消费者
+            await self._start_order_consumer()
+
+            # 启动监控任务
+            self.running = True
+            self._monitor_task = asyncio.create_task(self._monitor_loop())
+
+            await self._health.set_status(
+                "healthy",
+                details={
+                    "mode": "tiger_api" if self.use_tiger_api else "simulation",
+                    "order_topic": self._order_topic,
+                    "running": self.running,
+                },
+            )
+
+            logger.info("Tiger adapter started")
+        except Exception as exc:
+            await self._health.set_status(
+                "error",
+                details={"step": "startup"},
+                error=str(exc),
+            )
+            raise
+
     async def stop(self):
         """停止适配器"""
+        await self._health.set_status("stopping", details={"step": "shutdown"})
+
         self.running = False
-        
-        if self._monitor_task:
-            self._monitor_task.cancel()
-        
-        if self.order_consumer:
-            await self.order_consumer.stop()
-        
-        await self.producer.stop()
-        
-        logger.info("Tiger adapter stopped")
+
+        try:
+            if self._monitor_task:
+                self._monitor_task.cancel()
+                try:
+                    await self._monitor_task
+                except asyncio.CancelledError:
+                    pass
+                finally:
+                    self._monitor_task = None
+
+            if self.order_consumer:
+                await self.order_consumer.stop()
+
+            await self.producer.stop()
+        finally:
+            await self._health.set_status("stopped", details={"step": "shutdown"})
+            await self._health.stop()
+            logger.info("Tiger adapter stopped")
     
     async def _update_account_info(self):
         """更新账户信息"""
@@ -180,7 +218,9 @@ class TigerAdapter:
             env=self.config.env.env,
             topic_type='orders'
         )
-        
+
+        self._order_topic = order_topic
+
         self.order_consumer = AsyncConsumer(
             self.config,
             [order_topic],

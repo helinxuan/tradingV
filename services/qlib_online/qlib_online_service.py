@@ -30,6 +30,7 @@ from qlib.contrib.data.handler import Alpha158
 from infrastructure.kafka.consumer import AsyncConsumer
 from infrastructure.kafka.producer import AsyncProducer
 from configs.base import TradingConfig, MessageEnvelope
+from services.common.health import HealthReporter
 
 logger = structlog.get_logger()
 
@@ -79,7 +80,10 @@ class QlibOnlineService:
         
         # 阈值配置（降低阈值以便看到更多信号）
         self.signal_threshold = 0.001
-        
+
+        self._service_port = int(os.getenv("SERVICE_PORT", "8003"))
+        self._health = HealthReporter("qlib_online")
+
         logger.info(
             "Qlib Alpha158 service initialized",
             strategy=self.strategy_name,
@@ -88,30 +92,64 @@ class QlibOnlineService:
     
     async def start(self):
         """启动服务"""
-        await self.producer.start()
-        
-        # 初始化Qlib
-        await self._init_qlib()
-        
-        # 加载模型
-        await self._load_qlib_model()
-        
-        # 启动消费者
-        await self._start_consumers()
-        
-        logger.info("Qlib Alpha158 service started")
-    
+        await self._health.start(self._service_port)
+        await self._health.set_status("starting", details={"step": "initializing"})
+
+        try:
+            await self.producer.start()
+            await self._health.set_status("starting", details={"step": "init_qlib"})
+
+            # 初始化Qlib
+            await self._init_qlib()
+
+            await self._health.set_status("starting", details={"step": "load_model"})
+            # 加载模型
+            await self._load_qlib_model()
+
+            await self._health.set_status("starting", details={"step": "start_consumers"})
+            # 启动消费者
+            await self._start_consumers()
+
+            model_version = None
+            if isinstance(self.model_meta, dict):
+                model_version = (
+                    self.model_meta.get("model_version")
+                    or self.model_meta.get("version")
+                )
+
+            await self._health.set_status(
+                "healthy",
+                details={
+                    "strategy": self.strategy_name,
+                    "model_version": model_version,
+                    "threshold": self.signal_threshold,
+                },
+            )
+
+            logger.info("Qlib Alpha158 service started")
+        except Exception as exc:
+            await self._health.set_status(
+                "error",
+                details={"step": "startup"},
+                error=str(exc),
+            )
+            raise
+
     async def stop(self):
         """停止服务"""
-        if self.clock_consumer:
-            await self.clock_consumer.stop()
-        if self.market_consumer:
-            await self.market_consumer.stop()
-        
-        await self.producer.stop()
-        self.ch_client.disconnect()
-        
-        logger.info("Qlib Alpha158 service stopped")
+        await self._health.set_status("stopping", details={"step": "shutdown"})
+        try:
+            if self.clock_consumer:
+                await self.clock_consumer.stop()
+            if self.market_consumer:
+                await self.market_consumer.stop()
+
+            await self.producer.stop()
+            self.ch_client.disconnect()
+        finally:
+            await self._health.set_status("stopped", details={"step": "shutdown"})
+            await self._health.stop()
+            logger.info("Qlib Alpha158 service stopped")
     
     async def _init_qlib(self):
         """初始化Qlib"""

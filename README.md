@@ -114,7 +114,8 @@ tradingV/
 券商接口适配：
 - 订单执行和管理
 - 幂等性保证
-- 自动重连和对账
+- ⚠️ 自动重连（待实现）
+- 对账机制
 
 ## 📋 配置说明
 
@@ -175,11 +176,16 @@ python scripts/health_check.py --watch 5
 # 导出健康报告
 python scripts/health_check.py --export
 
-# 停止所有交易（待实现）
-python scripts/kill_switch.py --action flatten_all
+# 紧急停止开关 (Kill Switch)
+python scripts/kill_switch.py --action emergency     # 紧急模式：禁用交易+撤单+平仓
+python scripts/kill_switch.py --action flatten_all   # 平仓所有持仓
+python scripts/kill_switch.py --action cancel_all    # 取消所有订单
+python scripts/kill_switch.py --action disable_trading  # 禁用交易
+python scripts/kill_switch.py --action status        # 查看系统状态
+python scripts/kill_switch.py --action history       # 查看操作历史
 
-# 取消所有订单（待实现）
-python scripts/kill_switch.py --action cancel_all
+# live 环境需要确认
+python scripts/kill_switch.py --action emergency --env live --confirm
 ```
 
 ## 📈 回测研究
@@ -250,7 +256,7 @@ results = run_backtest(
 
 ### 📋 待开发（优先级已调整）
 #### 阶段一：运维工具链
-- [ ] 紧急停止脚本 (kill_switch.py)
+- [x] 紧急停止脚本 (kill_switch.py) - **完成**
 
 #### 阶段二：数据和回测系统（当前重点）
 - [ ] Qlib Offline 训练系统完善
@@ -260,13 +266,13 @@ results = run_backtest(
 
 #### 阶段三：模拟交易系统
 - [ ] Qlib Online 在线推理
-- [ ] Decision Engine 风控决策
-- [ ] 模拟交易适配器
+- [x] Decision Engine 风控决策 - **完成**
+- [x] 模拟交易适配器 - **完成**
 
 #### 阶段四：实盘准备（待 Tiger API 权限）
 - [ ] Tiger Collector 数据采集
-- [ ] Tiger Adapter 订单执行
-- [ ] 实盘风控系统
+- [x] Tiger Adapter 订单执行 - **完成**（模拟+实盘架构）
+- [x] 实盘风控系统 - **完成**
 
 #### 阶段五：监控与优化
 - [ ] Prometheus 监控指标
@@ -294,6 +300,9 @@ results = run_backtest(
 - **权限管理**: 实盘需要白名单授权
 - **风控限制**: 强制仓位和频率限制
 - **紧急熔断**: Kill Switch 一键停止
+  - live 环境操作需要白名单授权
+  - 支持单独撤单/平仓或完整紧急停止
+  - 所有操作都有详细日志记录
 
 ## 📚 文档链接
 

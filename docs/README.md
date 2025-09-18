@@ -7,14 +7,14 @@
 ## 🎯 快速开始
 
 ```bash
-# 1. 验证数据和系统状态
-python verify_data.py
-
-# 2. 开始量化研究  
-python research/qlib_offline/train.py
-
-# 3. 系统健康检查
+# 1. 系统健康检查
 python scripts/health_check.py --env dev
+
+# 2. 离线训练与导出
+python research/offline/train_and_export.py
+
+# 3. 启动核心服务
+python scripts/start_services.py --env dev
 ```
 
 ## 🏗️ 系统架构
@@ -22,7 +22,6 @@ python scripts/health_check.py --env dev
 基于 **Kafka + Qlib + ClickHouse** 的事件驱动架构：
 
 - ✅ **基础设施**: 70% 完成 (Kafka + ClickHouse + Clock Service)
-- ✅ **数据完整**: 8994只美股，21年历史数据  
-- ⚠️ **服务层**: 30% 待开发 (Qlib Online + Decision Engine)
+- ⚠️ **在线推理**: 框架完成（Alpha158 单模型），多模型融合待实现
 
 详细架构和实施状态请查看 **[SYSTEM_STATUS.md](SYSTEM_STATUS.md)**

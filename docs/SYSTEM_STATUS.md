@@ -127,18 +127,18 @@
 
 ### 立即可用 (基于现有架构)
 
-```python
-# 1. 数据验证和探索
-python verify_data.py
-
-# 2. 离线策略研究  
-python research/qlib_offline/train.py
-
-# 3. 系统健康检查
+```bash
+# 1. 系统健康检查
 python scripts/health_check.py --env dev
 
-# 4. 完整服务启动 (需要Python 3.10+)
+# 2. 离线训练与模型导出
+python research/offline/train_and_export.py
+
+# 3. 启动核心服务 (Python 3.9+)
 python scripts/start_services.py --env dev
+
+# 4. 仅启动时钟+模拟行情（Mock）
+python scripts/start_services.py --env dev --services clock mock_data
 ```
 
 ### 系统架构优势
@@ -159,7 +159,7 @@ Mock Data Generator → Kafka → ClickHouse → Qlib Offline
 ### Phase 2: 在线推理 ⚠️ 框架完成  
 
 ```text
-Clock + Market → Qlib Online (单模型) → Signals
+Clock + Market(Mock/Tiger) → Qlib Online (单模型) → Signals
 ```
 
 ### Phase 3: 完整交易链路 ✅ dev模拟已打通 / live待集成

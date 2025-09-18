@@ -57,14 +57,20 @@ SETTINGS
 
 #### 3. 使用方法
 ```bash
-# 1. 设置环境变量
-source .venv/bin/activate
+# 1. 激活虚拟环境并加载 .env（由 init.py 生成）
+# Windows PowerShell
+venv\Scripts\Activate.ps1
+# Linux/macOS
+source venv/bin/activate
 
-# 2. 生成配置
+# 2. 生成 Kafka 表更新 SQL（如需更新 KafkaEngine 配置）
 python infrastructure/clickhouse/generate_ddl.py
 
-# 3. 应用配置  
-python infrastructure/clickhouse/apply_config.py
+# 3. 初始化/更新表结构（推荐通过初始化脚本执行 ddl.sql）
+python init.py --env dev
+
+# 或者手动在 ClickHouse HTTP 接口执行 ddl.sql（需先替换占位符）
+# 将 ddl.sql 中的 ${KAFKA_BOOTSTRAP_SERVERS} 替换为实际地址后执行
 ```
 
 ## 🏗️ 多环境配置
@@ -119,34 +125,36 @@ SELECT count() FROM trading.market_bars_5m_vwap_intermediate;
 
 ### 2. 部署流程
 ```bash
-# 1. 选择环境
-export TRADING_ENV=dev  # 或 test, prod
+# 1. 选择环境并生成基础配置
+python init.py --env dev
 
-# 2. 加载对应配置
-cp .env.${TRADING_ENV} .env
-
-# 3. 生成并应用DDL
+# 2. 生成 Kafka 表更新 SQL（可选）
 python infrastructure/clickhouse/generate_ddl.py
-python infrastructure/clickhouse/apply_config.py
 
-# 4. 验证部署
-python infrastructure/clickhouse/verify_config.py
+# 3. 应用 DDL（通过 init.py 已执行；或将生成的 SQL 导入 ClickHouse）
+
+# 4. 验证 ClickHouse 连接
+python - <<'PY'
+import os, requests
+host = os.getenv('TRADING_CLICKHOUSE_HOST','localhost')
+port = os.getenv('TRADING_CLICKHOUSE_HTTP_PORT','8124')
+user = os.getenv('TRADING_CLICKHOUSE_USER','default')
+password = os.getenv('TRADING_CLICKHOUSE_PASSWORD','')
+url=f"http://{host}:{port}"
+r=requests.post(url,data='SELECT version()',auth=(user,password) if password else None, timeout=5)
+print('Status:', r.status_code, 'Body:', r.text[:60])
+PY
 ```
 
 ### 3. 故障排除
 ```python
-# 检查配置
-python -c "
+# 检查配置（示例）
 from dotenv import load_dotenv
 import os
 load_dotenv()
 print('环境:', os.getenv('TRADING_ENV'))
 print('Kafka:', os.getenv('TRADING_KAFKA_BOOTSTRAP_SERVERS'))
 print('ClickHouse:', os.getenv('TRADING_CLICKHOUSE_HOST'))
-"
-
-# 测试连接
-python infrastructure/clickhouse/test_connection.py
 ```
 
 ## 🎯 技术架构优势

@@ -5,7 +5,7 @@
 ## 🚀 快速开始
 
 ### 环境要求
-- Python 3.9.10 (推荐使用虚拟环境)
+- Python 3.9+ (推荐使用虚拟环境)
 - Kafka 3.6+ (KRaft 模式)
 - ClickHouse 23.8+
 - Tiger Trade API 账户
@@ -14,7 +14,7 @@
 
 **推荐使用虚拟环境安装：**
 ```bash
-# 创建虚拟环境（确保使用 Python 3.9.10）
+# 创建虚拟环境（确保使用 Python 3.9+）
 python -m venv venv
 
 # 激活虚拟环境
@@ -25,9 +25,6 @@ source venv/bin/activate
 
 # 安装依赖
 pip install -r requirements.txt
-
-# 或者使用开发模式安装（推荐）
-pip install -e .
 ```
 
 ### 初始化系统
@@ -47,10 +44,18 @@ python scripts/start_services.py --action status
 python scripts/start_services.py --action logs --service clock
 
 # 4. 重启特定服务
-python scripts/start_services.py --action restart --service tiger_collector
+python scripts/start_services.py --action restart --service mock_data
 
 # 5. 停止所有服务
 python scripts/start_services.py --action stop
+```
+
+提示：服务ID包括 `clock`、`mock_data`、`qlib_online`、`decision_engine`、`tiger_adapter`。默认使用 `mock_data` 作为行情数据源，若需对接 Tiger 实盘请启用 `tiger_collector` 并准备好凭证。
+
+日志查看：上述 logs 子命令在 Linux/macOS 下依赖 tail。Windows 用户可直接打开 `logs/` 目录下对应服务的最新日志文件，或使用 PowerShell：
+
+```powershell
+Get-Content .\logs\clock_*.log -Wait
 ```
 
 ## 📊 系统架构
@@ -67,21 +72,29 @@ python scripts/start_services.py --action stop
 
 ```
 tradingV/
-├── services/           # 核心服务
-│   ├── clock/         # 权威时钟服务
-│   ├── data_collectors/   # 数据采集 (mock/tiger)
-│   ├── qlib_online/   # Qlib在线推理服务 (Alpha158)
-│   ├── decision/      # 风控决策引擎
-│   └── execution/     # 订单执行服务
-├── infrastructure/    # 基础设施
-│   ├── kafka/        # 消息总线组件
-│   └── clickhouse/   # 时序数据存储
-├── research/         # 研究和训练
-│   └── offline/      # 离线模型训练 (Qlib Alpha158)
-├── features/         # 特征工程 (Alpha158标准)
-├── configs/          # 配置管理
-├── scripts/          # 运维脚本
-└── docs/            # 文档说明
+├── configs/              # 环境与连接配置（.env、dev.yaml 等）
+├── services/             # 业务服务（可独立运行）
+│   ├── clock/            # 权威时钟（系统节拍）
+│   ├── data_collectors/  # 行情采集：mock / tiger
+│   ├── qlib_online/      # 在线推理（Alpha158）
+│   ├── features/         # 在线特征计算
+│   ├── decision/         # 风控与下单决策
+│   └── execution/        # 券商适配（tiger / ib）
+├── infrastructure/       # 基础设施接入
+│   ├── kafka/            # 生产/消费封装
+│   └── clickhouse/       # DDL、客户端及文档
+├── research/             # 研究与训练（离线）
+│   └── offline/          # 训练脚本与工作流
+├── features/             # 表达式库（Alpha158）
+├── scripts/              # 运维脚本（启动/健康/熔断）
+├── models/               # 模型仓库（版本化）
+├── data/                 # 数据输出/缓存
+├── logs/                 # 服务日志
+├── docs/                 # 文档（总览/状态）
+├── init.py               # 一键初始化
+├── monitor_system.py     # 系统监控入口
+├── monitor_signals.py    # 信号监控入口
+└── requirements.txt      # 依赖清单
 ```
 
 ## 🛠️ 核心组件
@@ -119,35 +132,46 @@ tradingV/
 
 ## 📋 配置说明
 
-### 环境配置
-```yaml
-# configs/env.yaml
-environments:
-  dev:
-    kafka_bootstrap: "localhost:9092"
-    clickhouse: "localhost:8124"
-    tiger_api: "sandbox"
-  
-  paper:
-    kafka_bootstrap: "kafka-paper:9092"
-    clickhouse: "ch-paper:8123"
-    tiger_api: "paper"
-  
-  live:
-    kafka_bootstrap: "kafka-prod:9092"
-    clickhouse: "ch-prod:8123"
-    tiger_api: "prod"
+本项目采用 `.env` + `configs/{env}.yaml` 组合配置：
+
+- `.env`：由 `python init.py --env dev` 生成，包含运行环境与基础设施连接信息，例如：
+
+```bash
+TRADING_ENV=dev
+TRADING_KAFKA_BOOTSTRAP_SERVERS=192.168.0.3:9094
+TRADING_KAFKA_GROUP_ID_PREFIX=trading
+TRADING_CLICKHOUSE_HOST=192.168.0.3
+TRADING_CLICKHOUSE_HTTP_PORT=8124
+TRADING_CLICKHOUSE_DATABASE=trading
+TRADING_CLICKHOUSE_USER=default
+TRADING_CLICKHOUSE_PASSWORD=123456
+# Tiger API（需要自行填充）
+TRADING_TIGER_APP_KEY=
+TRADING_TIGER_APP_SECRET=
+TRADING_TIGER_PRIVATE_KEY_PATH=
+TRADING_TIGER_ACCOUNT=
+TRADING_TIGER_SANDBOX=true
 ```
 
-### 策略配置
+- `configs/dev.yaml`、`configs/paper.yaml`、`configs/live.yaml`：由初始化脚本创建/维护，包含 Kafka、ClickHouse 与服务开关/端口等更详细配置，示例（节选）：
+
 ```yaml
-# configs/strategy.yaml
-strategies:
-  momentum:
-    enabled: true
-    model_version: "v1.2.0"
-    max_position: 0.2
-    stop_loss: 0.05
+env: dev
+kafka:
+  bootstrap_servers: 192.168.0.3:9094
+  group_id_prefix: trading
+clickhouse:
+  host: 192.168.0.3
+  port: 9000
+  database: trading
+  user: default
+  password: 123456
+services:
+  clock: { enabled: true, port: 8001 }
+  tiger_collector: { enabled: false, port: 8002 }
+  qlib_online: { enabled: true, port: 8003 }
+  decision_engine: { enabled: true, port: 8004 }
+  tiger_adapter: { enabled: true, port: 8005 }
 ```
 
 ## 🔧 运维管理
@@ -155,7 +179,7 @@ strategies:
 ### 服务启动顺序
 1. Kafka + ClickHouse
 2. Clock Service
-3. Tiger Collector
+3. Mock Data Generator（或 Tiger Collector）
 4. Qlib Online
 5. Decision Engine
 6. Tiger Adapter
@@ -184,38 +208,15 @@ python scripts/kill_switch.py --action disable_trading  # 禁用交易
 python scripts/kill_switch.py --action status        # 查看系统状态
 python scripts/kill_switch.py --action history       # 查看操作历史
 
-# live 环境需要确认
+# paper/live 环境建议加确认
 python scripts/kill_switch.py --action emergency --env live --confirm
 ```
 
 ## 📈 回测研究
 
-### 数据准备
-```python
-from research.data_loader import load_bars
-df = load_bars(symbols=['AAPL', 'GOOGL'], 
-               start='2024-01-01', 
-               end='2024-01-31')
-```
-
-### 模型训练
-```python
-from research.qlib_offline import train_model
-model = train_model(
-    data=df,
-    features=feature_config,
-    label='return_1d'
-)
-```
-
-### 策略回测
-```python
-from research.backtest import run_backtest
-results = run_backtest(
-    model=model,
-    data=df,
-    config=backtest_config
-)
+### 训练与导出（Qlib Offline）
+```bash
+python research/offline/train_and_export.py
 ```
 
 ## 📊 开发进度
@@ -307,7 +308,6 @@ results = run_backtest(
 ## 📚 文档链接
 
 - [系统架构与实施状态](docs/SYSTEM_STATUS.md) ⭐ **核心文档**
-- [完整运行指南](运行指南.md)
 
 ## 🤝 贡献指南
 

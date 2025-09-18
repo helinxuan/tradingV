@@ -5,14 +5,17 @@ Qlib Alpha158 在线推理服务
 """
 
 import asyncio
+import json
+import os
 import pickle
 import sys
-import json
+import uuid
 from datetime import datetime, timedelta, timezone
-from typing import Dict, List, Optional, Any, Set
 from pathlib import Path
-import pandas as pd
+from typing import Any, Dict, List, Optional, Set
+
 import numpy as np
+import pandas as pd
 import structlog
 from clickhouse_driver import Client as ClickHouseClient
 
@@ -43,7 +46,9 @@ class QlibOnlineService:
     
     def __init__(self, config: TradingConfig):
         self.config = config
-        
+        self.strategy_name = os.getenv("TRADING_STRATEGY", "momentum")
+        self.max_position_single = config.risk.max_position_single
+
         # Kafka 客户端
         self.producer = AsyncProducer(config)
         self.clock_consumer: Optional[AsyncConsumer] = None
@@ -75,7 +80,11 @@ class QlibOnlineService:
         # 阈值配置（降低阈值以便看到更多信号）
         self.signal_threshold = 0.001
         
-        logger.info("Qlib Alpha158 service initialized")
+        logger.info(
+            "Qlib Alpha158 service initialized",
+            strategy=self.strategy_name,
+            max_position_single=self.max_position_single,
+        )
     
     async def start(self):
         """启动服务"""
@@ -212,72 +221,134 @@ class QlibOnlineService:
             if not self.qlib_model or not self.alpha158_handler:
                 logger.warning("模型或处理器未加载，跳过推理")
                 return
-            
-            # 从时钟事件获取时间戳（优先使用minute字段）
-            timestamp = clock_data.get('minute') or clock_data.get('timestamp')
-            if not timestamp:
+
+            raw_timestamp = clock_data.get("minute") or clock_data.get("timestamp")
+            if not raw_timestamp:
                 logger.warning(" 时钟事件缺少时间戳", clock_data=clock_data)
                 return
-            
-            # 获取股票列表 (使用NASDAQ100的前10只股票作为示例)
+
+            event_time = self._parse_event_time(raw_timestamp)
+
             symbols = ['AAPL', 'GOOGL', 'MSFT', 'AMZN', 'TSLA', 'NVDA', 'NFLX', 'AMD', 'CRM', 'ADBE']
-            
-            logger.info("开始推理", symbols_count=len(symbols), timestamp=timestamp)
-            
-            # 为每个股票生成信号
-            signals = []
+            logger.info(
+                "开始推理",
+                symbols_count=len(symbols),
+                timestamp=event_time.isoformat(),
+            )
+
+            signals: List[Dict[str, Any]] = []
             for symbol in symbols:
                 try:
-                    # 使用Alpha158处理器计算特征
-                    features = await self._calculate_alpha158_features(symbol, timestamp)
-                    if features is None:
+                    if not self._should_emit_signal(symbol, event_time):
                         continue
-                    
-                    # 使用Qlib模型预测 (直接传入特征数据)
+
+                    features = await self._calculate_alpha158_features(symbol, raw_timestamp)
+                    if features is None or features.empty:
+                        continue
+
                     prediction = self.qlib_model.model.predict(features.values)
-                    
-                    # 转换为信号
+
                     if isinstance(prediction, (pd.Series, pd.DataFrame)):
                         score = float(prediction.iloc[0]) if len(prediction) > 0 else 0.0
                     elif isinstance(prediction, np.ndarray):
                         score = float(prediction[0]) if len(prediction) > 0 else 0.0
                     else:
                         score = float(prediction)
-                    
-                    # 生成信号
-                    if abs(score) > self.signal_threshold:
-                        signal_type = "BUY" if score > 0 else "SELL"
-                        strength = min(abs(score) * 10, 1.0)  # 归一化强度
-                        
-                        signal = {
-                            "symbol": symbol,
-                            "signal_type": signal_type,
-                            "strength": strength,
-                            "score": score,
-                            "timestamp": timestamp,
-                            "model_version": self.model_meta.get('training_time', 'unknown'),
-                            "feature_count": 158
-                        }
-                        signals.append(signal)
-                        
-                        logger.info("生成信号", 
-                                  symbol=symbol,
-                                  signal_type=signal_type,
-                                  strength=strength,
-                                  score=score)
-                
+
+                    if abs(score) <= self.signal_threshold:
+                        continue
+
+                    direction = 1 if score > 0 else -1
+                    strength = round(min(abs(score), 1.0), 4)
+                    target_position = round(direction * strength * self.max_position_single, 4)
+
+                    previous = self.last_signals.get(symbol)
+                    if previous and abs(previous.get("target_position", 0.0) - target_position) < 1e-4:
+                        continue
+
+                    feature_snapshot = self._extract_feature_snapshot(features)
+                    signal_payload = {
+                        "signal_id": str(uuid.uuid4()),
+                        "strategy": self.strategy_name,
+                        "symbol": symbol,
+                        "timestamp": event_time.isoformat(),
+                        "signal_type": "long" if direction > 0 else "short",
+                        "signal_strength": strength,
+                        "target_position": target_position,
+                        "score": float(score),
+                        "model_version": self.model_meta.get("training_time", "unknown") if self.model_meta else "unknown",
+                        "feature_count": features.shape[1],
+                        "features": feature_snapshot,
+                        "metadata": {
+                            "cooldown_minutes": self.cooldown_minutes,
+                            "generator": "qlib_alpha158",
+                        },
+                    }
+
+                    signals.append(signal_payload)
+                    self.last_signals[symbol] = {
+                        "target_position": target_position,
+                        "timestamp": event_time,
+                    }
+                    self.signal_cooldown[symbol] = event_time + timedelta(minutes=self.cooldown_minutes)
+
+                    logger.info(
+                        "生成信号",
+                        symbol=symbol,
+                        signal_type=signal_payload["signal_type"],
+                        strength=strength,
+                        target_position=target_position,
+                        score=score,
+                    )
+
                 except Exception as e:
                     logger.error(" 股票推理失败", symbol=symbol, error=str(e))
-            
-            # 发送信号
+
             if signals:
                 await self._send_signals(signals)
                 logger.info(" 信号发送完成", count=len(signals))
             else:
                 logger.info(" 本轮未生成信号")
-                
+
         except Exception as e:
             logger.error(" 推理执行失败", error=str(e))
+
+    def _parse_event_time(self, raw_timestamp: Any) -> datetime:
+        try:
+            if isinstance(raw_timestamp, datetime):
+                dt = raw_timestamp
+            else:
+                value = str(raw_timestamp)
+                if value.endswith("Z"):
+                    value = value[:-1] + "+00:00"
+                dt = datetime.fromisoformat(value)
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            return dt.astimezone(timezone.utc)
+        except Exception:
+            return datetime.now(timezone.utc)
+
+    def _should_emit_signal(self, symbol: str, event_time: datetime) -> bool:
+        cooldown_until = self.signal_cooldown.get(symbol)
+        if cooldown_until and event_time <= cooldown_until:
+            return False
+        return True
+
+    def _extract_feature_snapshot(self, features: pd.DataFrame, limit: int = 10) -> Dict[str, float]:
+        if features is None or features.empty:
+            return {}
+
+        row = features.iloc[0]
+        snapshot: Dict[str, float] = {}
+        for idx, (name, value) in enumerate(row.items()):
+            if idx >= limit:
+                break
+            try:
+                snapshot[name] = float(value)
+            except (TypeError, ValueError):
+                continue
+
+        return snapshot
     
     async def _calculate_alpha158_features(self, symbol: str, timestamp: str) -> Optional[pd.DataFrame]:
         """使用Alpha158处理器计算特征"""
@@ -307,17 +378,28 @@ class QlibOnlineService:
     async def _send_signals(self, signals: List[Dict]):
         """发送信号"""
         try:
-            topic = f"signals.{self.config.env.env}.v1.momentum"
-            
+            topic = self.config.kafka_topics.format(
+                env=self.config.env.env,
+                topic_type='signals',
+                strategy=self.strategy_name,
+            )
+
             for signal in signals:
                 await self.producer.send_message(
                     topic=topic,
                     payload=signal,
-                    key=signal['symbol']
+                    key=signal['symbol'],
+                    source="qlib_alpha158_service",
+                    trace_id=signal.get("signal_id"),
                 )
-                
-            logger.info("信号发送成功", count=len(signals), topic=topic)
-            
+
+            logger.info(
+                "信号发送成功",
+                count=len(signals),
+                topic=topic,
+                strategy=self.strategy_name,
+            )
+
         except Exception as e:
             logger.error(" 信号发送失败", error=str(e))
 

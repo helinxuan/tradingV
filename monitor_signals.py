@@ -46,8 +46,21 @@ async def monitor_signals():
             # 适配Alpha158服务的字段名
             direction = actual_signal.get('signal_type') or actual_signal.get('direction', 'N/A')
             print(f"📈 方向: {direction}")
-            strength = actual_signal.get('strength', 'N/A')
-            print(f"⚖️ 强度: {strength:.4f}" if isinstance(strength, (int, float)) else f"⚖️ 强度: {strength}")
+            strength = actual_signal.get('signal_strength', actual_signal.get('strength', 'N/A'))
+            print(
+                f"⚖️ 强度: {strength:.4f}"
+                if isinstance(strength, (int, float))
+                else f"⚖️ 强度: {strength}"
+            )
+            target_position = actual_signal.get('target_position')
+            if target_position is not None:
+                print(
+                    f"🎯 目标仓位: {target_position:.4f}"
+                    if isinstance(target_position, (int, float))
+                    else f"🎯 目标仓位: {target_position}"
+                )
+            if 'strategy' in actual_signal:
+                print(f"📌 策略: {actual_signal['strategy']}")
             
             # 显示Alpha158特有信息
             if 'model_version' in actual_signal:

@@ -4,6 +4,7 @@ Qlib Alpha158 在线推理服务
 专门用于加载和使用Qlib标准Alpha158模型
 """
 
+import argparse
 import asyncio
 import json
 import os
@@ -30,6 +31,7 @@ from qlib.contrib.data.handler import Alpha158
 from infrastructure.kafka.consumer import AsyncConsumer
 from infrastructure.kafka.producer import AsyncProducer
 from configs.base import TradingConfig, MessageEnvelope
+from services.common import ServiceHealthServer
 
 logger = structlog.get_logger()
 
@@ -44,8 +46,9 @@ class QlibOnlineService:
     3. 实时推理和信号生成
     """
     
-    def __init__(self, config: TradingConfig):
+    def __init__(self, config: TradingConfig, port: int = 8003):
         self.config = config
+        self.port = port
         self.strategy_name = os.getenv("TRADING_STRATEGY", "momentum")
         self.max_position_single = config.risk.max_position_single
 
@@ -53,7 +56,7 @@ class QlibOnlineService:
         self.producer = AsyncProducer(config)
         self.clock_consumer: Optional[AsyncConsumer] = None
         self.market_consumer: Optional[AsyncConsumer] = None
-        
+
         # ClickHouse 客户端
         self.ch_client = ClickHouseClient(
             host=config.env.clickhouse_host,
@@ -76,10 +79,21 @@ class QlibOnlineService:
         self.last_signals: Dict[str, Dict] = {}
         self.signal_cooldown: Dict[str, datetime] = {}
         self.cooldown_minutes = 1
-        
+
         # 阈值配置（降低阈值以便看到更多信号）
         self.signal_threshold = 0.001
-        
+
+        # 运行状态
+        self.running = False
+        self.start_time = datetime.now(timezone.utc)
+        self.last_clock_event: Optional[datetime] = None
+        self.last_inference_time: Optional[datetime] = None
+        self.last_signal_sent: Optional[datetime] = None
+        self.last_error: Optional[str] = None
+
+        # 健康检查服务
+        self.health_server = ServiceHealthServer(self.port, self._health_status)
+
         logger.info(
             "Qlib Alpha158 service initialized",
             strategy=self.strategy_name,
@@ -88,29 +102,36 @@ class QlibOnlineService:
     
     async def start(self):
         """启动服务"""
+        self.last_error = None
         await self.producer.start()
-        
+
         # 初始化Qlib
         await self._init_qlib()
-        
+
         # 加载模型
         await self._load_qlib_model()
-        
+
         # 启动消费者
         await self._start_consumers()
-        
-        logger.info("Qlib Alpha158 service started")
-    
+
+        self.running = True
+        self.start_time = datetime.now(timezone.utc)
+        await self.health_server.start()
+
+        logger.info("Qlib Alpha158 service started", port=self.port)
+
     async def stop(self):
         """停止服务"""
+        self.running = False
         if self.clock_consumer:
             await self.clock_consumer.stop()
         if self.market_consumer:
             await self.market_consumer.stop()
-        
+
         await self.producer.stop()
         self.ch_client.disconnect()
-        
+        await self.health_server.stop()
+
         logger.info("Qlib Alpha158 service stopped")
     
     async def _init_qlib(self):
@@ -203,21 +224,25 @@ class QlibOnlineService:
         try:
             clock_data = envelope.payload
             event_type = clock_data.get('event_type', 'unknown')
-            
-            logger.info("收到时钟事件", 
+
+            self.last_clock_event = datetime.now(timezone.utc)
+
+            logger.info("收到时钟事件",
                        event_type=event_type,
                        timestamp=clock_data.get('timestamp'))
-            
+
             if event_type == "minute_close":
                 # 执行推理
                 await self._run_inference(clock_data)
-                
+
         except Exception as e:
+            self.last_error = str(e)
             logger.error(" 处理时钟事件失败", error=str(e))
     
     async def _run_inference(self, clock_data: Dict):
         """执行推理"""
         try:
+            self.last_error = None
             if not self.qlib_model or not self.alpha158_handler:
                 logger.warning("模型或处理器未加载，跳过推理")
                 return
@@ -228,6 +253,7 @@ class QlibOnlineService:
                 return
 
             event_time = self._parse_event_time(raw_timestamp)
+            self.last_inference_time = event_time
 
             symbols = ['AAPL', 'GOOGL', 'MSFT', 'AMZN', 'TSLA', 'NVDA', 'NFLX', 'AMD', 'CRM', 'ADBE']
             logger.info(
@@ -302,6 +328,7 @@ class QlibOnlineService:
                     )
 
                 except Exception as e:
+                    self.last_error = str(e)
                     logger.error(" 股票推理失败", symbol=symbol, error=str(e))
 
             if signals:
@@ -311,6 +338,7 @@ class QlibOnlineService:
                 logger.info(" 本轮未生成信号")
 
         except Exception as e:
+            self.last_error = str(e)
             logger.error(" 推理执行失败", error=str(e))
 
     def _parse_event_time(self, raw_timestamp: Any) -> datetime:
@@ -393,6 +421,7 @@ class QlibOnlineService:
                     trace_id=signal.get("signal_id"),
                 )
 
+            self.last_signal_sent = datetime.now(timezone.utc)
             logger.info(
                 "信号发送成功",
                 count=len(signals),
@@ -401,23 +430,109 @@ class QlibOnlineService:
             )
 
         except Exception as e:
+            self.last_error = str(e)
             logger.error(" 信号发送失败", error=str(e))
+
+    def _health_status(self) -> Dict[str, Any]:
+        status = "healthy"
+        if not self.running:
+            status = "starting"
+        elif not self.qlib_model or not self.alpha158_handler:
+            status = "degraded"
+        elif self.last_error:
+            status = "warning"
+
+        details: Dict[str, Any] = {
+            "service": "qlib_alpha158_service",
+            "running": self.running,
+            "model_loaded": self.qlib_model is not None,
+            "handler_loaded": self.alpha158_handler is not None,
+            "last_clock_event": self._format_dt(self.last_clock_event),
+            "last_inference_time": self._format_dt(self.last_inference_time),
+            "last_signal_sent": self._format_dt(self.last_signal_sent),
+        }
+
+        if self.last_error:
+            details["last_error"] = self.last_error
+
+        # 过滤掉值为 None 的字段
+        filtered_details = {k: v for k, v in details.items() if v is not None}
+        filtered_details["status"] = status
+        return filtered_details
+
+    @staticmethod
+    def _format_dt(value: Optional[datetime]) -> Optional[str]:
+        if not value:
+            return None
+        if value.tzinfo is None:
+            value = value.replace(tzinfo=timezone.utc)
+        return value.astimezone(timezone.utc).isoformat()
 
 
 async def main():
     """主函数"""
-    # 加载配置文件
+
+    parser = argparse.ArgumentParser(description="Qlib Alpha158 online inference service")
+    parser.add_argument(
+        "--env",
+        choices=["dev", "paper", "live"],
+        default="dev",
+        help="Environment to run in (default: dev)",
+    )
+    parser.add_argument(
+        "--port",
+        type=int,
+        default=8003,
+        help="HTTP port for health checks (default: 8003)",
+    )
+    parser.add_argument(
+        "--verbose",
+        action="store_true",
+        help="Enable verbose logging",
+    )
+
+    args = parser.parse_args()
+
+    import logging
+
+    log_level = "DEBUG" if args.verbose else "INFO"
+    logging.basicConfig(level=getattr(logging, log_level), format='%(asctime)s [%(levelname)s] %(message)s')
+
+    structlog.configure(
+        processors=[
+            structlog.stdlib.filter_by_level,
+            structlog.stdlib.add_logger_name,
+            structlog.stdlib.add_log_level,
+            structlog.stdlib.PositionalArgumentsFormatter(),
+            structlog.processors.TimeStamper(fmt="iso"),
+            structlog.processors.StackInfoRenderer(),
+            structlog.processors.format_exc_info,
+            structlog.dev.ConsoleRenderer(),
+        ],
+        context_class=dict,
+        logger_factory=structlog.stdlib.LoggerFactory(),
+        cache_logger_on_first_use=True,
+    )
+
     config = TradingConfig.load()
+    config.env.env = args.env
     config.service.name = "qlib_alpha158_service"
-    service = QlibOnlineService(config)
-    
+
+    service = QlibOnlineService(config, port=args.port)
+
     try:
         await service.start()
-        
-        # 保持服务运行
+
+        logger.info(
+            "Qlib Alpha158 service running",
+            env=args.env,
+            port=args.port,
+            health_endpoint=f"http://localhost:{args.port}/health",
+        )
+
         while True:
             await asyncio.sleep(1)
-            
+
     except KeyboardInterrupt:
         logger.info("收到停止信号")
     except Exception as e:

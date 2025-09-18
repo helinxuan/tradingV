@@ -6,6 +6,7 @@ Mock Data Generator - 模拟数据生成器
 按照架构设计图：
 数据采集层 → Kafka事件总线 → ClickHouse存储
 """
+import argparse
 import os
 import sys
 import asyncio
@@ -13,7 +14,7 @@ import random
 import json
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import List, Dict, Optional
+from typing import Any, Dict, List, Optional
 import pandas as pd
 import numpy as np
 import qlib
@@ -22,8 +23,9 @@ from qlib.config import REG_US
 # 添加项目根目录到路径
 sys.path.append(str(Path(__file__).parent.parent.parent.parent))
 
-from configs.base import EnvConfig, MessageEnvelope
+from configs.base import EnvConfig
 from infrastructure.kafka.producer import AsyncProducer
+from services.common import ServiceHealthServer
 import structlog
 
 # 配置日志
@@ -57,9 +59,10 @@ class MockDataGenerator:
     4. 与Clock Service同步
     """
     
-    def __init__(self, env: str = "dev"):
+    def __init__(self, env: str = "dev", port: int = 8002):
         print("开始初始化MockDataGenerator...")
         self.env = env
+        self.port = port
         print("创建EnvConfig...")
         self.config = EnvConfig()
         print("EnvConfig创建完成")
@@ -101,15 +104,21 @@ class MockDataGenerator:
         # 交易时间 (美股时间)
         self.market_open = 9 * 60 + 30  # 9:30 AM
         self.market_close = 16 * 60     # 4:00 PM
-        
+
         print("MockDataGenerator初始化完成")
-        logger.info("MockDataGenerator初始化完成", 
-                   symbols=len(self.symbols), 
+        logger.info("MockDataGenerator初始化完成",
+                   symbols=len(self.symbols),
                    data_path=self.qlib_data_path)
+
+        self.running = False
+        self.last_publish_time: Optional[datetime] = None
+        self.last_error: Optional[str] = None
+        self.health_server = ServiceHealthServer(self.port, self._health_status)
     
     async def initialize(self):
         """初始化组件"""
         try:
+            self.last_error = None
             logger.info("开始初始化Kafka生产者...")
             # 初始化Kafka生产者
             self.kafka_producer = AsyncProducer(self.trading_config)
@@ -120,10 +129,11 @@ class MockDataGenerator:
             logger.info("开始加载历史数据...")
             await self.load_historical_data()
             logger.info("历史数据加载完成")
-            
+
             logger.info("MockDataGenerator初始化成功")
-            
+
         except Exception as e:
+            self.last_error = str(e)
             logger.error("MockDataGenerator初始化失败", error=str(e))
             raise
     
@@ -320,15 +330,18 @@ class MockDataGenerator:
                     source="mock_data_generator",
                     trace_id=f"mock_data_{int(datetime.now().timestamp())}"
                 )
-                
-                logger.info("市场数据已发送", 
-                           minute=minute, 
+
+                self.last_publish_time = datetime.now(timezone.utc)
+                self.last_error = None
+                logger.info("市场数据已发送",
+                           minute=minute,
                            symbols=len(market_data),
                            topic=self.market_topic)
             else:
                 logger.warning("Kafka生产者未初始化")
-                
+
         except Exception as e:
+            self.last_error = str(e)
             logger.error("发送市场数据失败", error=str(e))
     
     async def simulate_trading_day(self):
@@ -372,6 +385,7 @@ class MockDataGenerator:
     async def run_continuous(self):
         """持续运行模式"""
         try:
+            self.running = True
             print("进入run_continuous方法")
             logger.info("Mock Data Generator启动 - 持续运行模式")
             
@@ -409,52 +423,125 @@ class MockDataGenerator:
                 await asyncio.sleep(10)  # 10秒后开始下一交易日
                 
         except Exception as e:
+            self.last_error = str(e)
+            self.running = False
             logger.error("持续运行失败", error=str(e))
     
     async def cleanup(self):
         """清理资源"""
         try:
+            self.running = False
             if self.kafka_producer:
                 await self.kafka_producer.stop()
+                self.kafka_producer = None
+            await self.health_server.stop()
             logger.info("MockDataGenerator清理完成")
         except Exception as e:
+            self.last_error = str(e)
             logger.error("清理失败", error=str(e))
+
+    def _health_status(self) -> Dict[str, Any]:
+        status = "healthy" if self.running else "starting"
+        if self.last_error:
+            status = "warning"
+
+        details: Dict[str, Any] = {
+            "service": "mock_data_generator",
+            "running": self.running,
+            "topic": self.market_topic,
+            "symbols": len(self.symbols),
+            "last_publish_time": self._format_dt(self.last_publish_time),
+        }
+
+        if self.last_error:
+            details["last_error"] = self.last_error
+
+        filtered = {k: v for k, v in details.items() if v is not None}
+        filtered["status"] = status
+        return filtered
+
+    @staticmethod
+    def _format_dt(value: Optional[datetime]) -> Optional[str]:
+        if not value:
+            return None
+        if value.tzinfo is None:
+            value = value.replace(tzinfo=timezone.utc)
+        return value.astimezone(timezone.utc).isoformat()
 
 
 async def main():
     """主函数"""
-    generator = None
+
+    parser = argparse.ArgumentParser(description="Mock data generator for development and testing")
+    parser.add_argument(
+        "--env",
+        choices=["dev", "paper", "live"],
+        default="dev",
+        help="Environment to run in (default: dev)",
+    )
+    parser.add_argument(
+        "--port",
+        type=int,
+        default=8002,
+        help="HTTP port for health checks (default: 8002)",
+    )
+    parser.add_argument(
+        "--verbose",
+        action="store_true",
+        help="Enable verbose logging",
+    )
+
+    args = parser.parse_args()
+
+    import logging
+
+    log_level = "DEBUG" if args.verbose else "INFO"
+    logging.basicConfig(level=getattr(logging, log_level), format='%(asctime)s [%(levelname)s] %(message)s')
+
+    structlog.configure(
+        processors=[
+            structlog.stdlib.filter_by_level,
+            structlog.stdlib.add_logger_name,
+            structlog.stdlib.add_log_level,
+            structlog.stdlib.PositionalArgumentsFormatter(),
+            structlog.processors.TimeStamper(fmt="iso"),
+            structlog.processors.StackInfoRenderer(),
+            structlog.processors.format_exc_info,
+            structlog.dev.ConsoleRenderer(),
+        ],
+        context_class=dict,
+        logger_factory=structlog.stdlib.LoggerFactory(),
+        cache_logger_on_first_use=True,
+    )
+
+    generator: Optional[MockDataGenerator] = None
+
     try:
-        print("main函数开始执行...")
-        logger.info("开始创建Mock Data Generator...")
-        print("创建Mock Data Generator...")
-        # 创建Mock Data Generator
-        generator = MockDataGenerator(env="dev")
-        print("Mock Data Generator创建成功")
-        logger.info("Mock Data Generator创建成功")
-        
-        # 初始化
-        print("开始初始化...")
-        logger.info("开始初始化...")
+        logger.info("创建Mock Data Generator", env=args.env, port=args.port)
+        generator = MockDataGenerator(env=args.env, port=args.port)
+
         await generator.initialize()
-        print("初始化完成")
-        logger.info("初始化完成，开始运行...")
-        
-        # 运行
-        print("开始运行...")
+        await generator.health_server.start()
+        generator.running = True
+
+        logger.info(
+            "Mock Data Generator运行中",
+            env=args.env,
+            topic=generator.market_topic,
+            health_endpoint=f"http://localhost:{args.port}/health",
+        )
+
         await generator.run_continuous()
-        
+
     except KeyboardInterrupt:
-        print("收到停止信号")
         logger.info("收到停止信号")
     except Exception as e:
-        print(f"运行失败: {e}")
+        if generator:
+            generator.last_error = str(e)
         logger.error("运行失败", error=str(e), exc_info=True)
     finally:
-        print("清理资源...")
         if generator:
             await generator.cleanup()
-        print("清理完成")
 
 
 if __name__ == "__main__":

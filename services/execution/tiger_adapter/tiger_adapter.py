@@ -1,9 +1,10 @@
 """Tiger 券商执行适配器"""
+import argparse
 import asyncio
 import os
-from datetime import datetime
+from datetime import datetime, timezone
 from enum import Enum
-from typing import Dict, Optional, Set
+from typing import Any, Dict, Optional, Set
 from uuid import uuid4
 
 import structlog
@@ -16,6 +17,7 @@ from infrastructure.kafka.producer import AsyncProducer
 from configs.base import TradingConfig, MessageEnvelope
 from configs.tiger_config import create_tiger_client_config
 from infrastructure.clickhouse.client import create_client
+from services.common import ServiceHealthServer
 
 logger = structlog.get_logger()
 
@@ -41,8 +43,9 @@ class TigerAdapter:
     4. 自动重连和对账
     """
     
-    def __init__(self, config: TradingConfig):
+    def __init__(self, config: TradingConfig, port: int = 8005):
         self.config = config
+        self.port = port
 
         # Kafka 客户端
         self.producer = AsyncProducer(config)
@@ -104,6 +107,13 @@ class TigerAdapter:
         self.running = False
         self._monitor_task: Optional[asyncio.Task] = None
         self._last_account_refresh: float = 0.0
+        self.start_time = datetime.now(timezone.utc)
+        self.last_error: Optional[str] = None
+        self.last_order_event: Optional[datetime] = None
+        self.last_fill_event: Optional[datetime] = None
+        self.last_monitor_time: Optional[datetime] = None
+
+        self.health_server = ServiceHealthServer(self.port, self._health_status)
 
         logger.info(
             "Tiger adapter initialized",
@@ -114,6 +124,7 @@ class TigerAdapter:
     
     async def start(self):
         """启动适配器"""
+        self.last_error = None
         await self.producer.start()
 
         # 获取账户信息
@@ -127,22 +138,31 @@ class TigerAdapter:
 
         # 启动监控任务
         self.running = True
+        self.start_time = datetime.now(timezone.utc)
         self._monitor_task = asyncio.create_task(self._monitor_loop())
-        
-        logger.info("Tiger adapter started")
-    
+
+        await self.health_server.start()
+
+        logger.info("Tiger adapter started", port=self.port)
+
     async def stop(self):
         """停止适配器"""
         self.running = False
-        
+
         if self._monitor_task:
             self._monitor_task.cancel()
-        
+            try:
+                await self._monitor_task
+            except asyncio.CancelledError:
+                pass
+            
         if self.order_consumer:
             await self.order_consumer.stop()
-        
+
         await self.producer.stop()
-        
+
+        await self.health_server.stop()
+
         logger.info("Tiger adapter stopped")
     
     async def _update_account_info(self):
@@ -195,7 +215,9 @@ class TigerAdapter:
         try:
             order_request = envelope.payload
             client_oid = order_request['client_oid']
-            
+            self.last_order_event = datetime.now(timezone.utc)
+            self.last_error = None
+
             # 检查幂等性
             if client_oid in self.orders:
                 logger.warning("Duplicate order", client_oid=client_oid)
@@ -209,8 +231,9 @@ class TigerAdapter:
 
             # 执行订单
             await self._execute_order(order_request)
-            
+
         except Exception as e:
+            self.last_error = str(e)
             logger.error("Failed to handle order", error=str(e))
     
     def _validate_live_order(self, order: Dict) -> bool:
@@ -477,12 +500,24 @@ class TigerAdapter:
             topic_type='fills'
         )
 
-        await self.producer.send_message(
-            topic=topic,
-            payload=fill,
-            key=order.get('symbol'),
-            source="tiger_adapter"
-        )
+        try:
+            await self.producer.send_message(
+                topic=topic,
+                payload=fill,
+                key=order.get('symbol'),
+                source="tiger_adapter"
+            )
+            self.last_fill_event = datetime.now(timezone.utc)
+            self.last_error = None
+        except Exception as exc:
+            self.last_error = str(exc)
+            logger.error(
+                "Failed to publish fill",
+                client_oid=client_oid,
+                symbol=order.get('symbol'),
+                error=str(exc),
+            )
+            raise
 
         if not self.use_tiger_api:
             self._update_paper_account_from_fill(order, fill_price, fill_quantity, commission)
@@ -578,10 +613,46 @@ class TigerAdapter:
                 if self._should_refresh_account():
                     await self._update_account_info()
 
+                self.last_monitor_time = datetime.now(timezone.utc)
+
             except asyncio.CancelledError:
                 break
             except Exception as e:
+                self.last_error = str(e)
                 logger.error("Monitor loop error", error=str(e))
+
+    def _health_status(self) -> Dict[str, Any]:
+        status = "healthy" if self.running else "starting"
+        if self.use_tiger_api and not self.trade_client:
+            status = "degraded"
+        if self.last_error:
+            status = "warning"
+
+        details: Dict[str, Any] = {
+            "service": "tiger_adapter",
+            "running": self.running,
+            "mode": "tiger_api" if self.use_tiger_api else "simulation",
+            "pending_orders": len(self.pending_orders),
+            "open_orders": len(self.orders),
+            "last_order_event": self._format_dt(self.last_order_event),
+            "last_fill_event": self._format_dt(self.last_fill_event),
+            "last_monitor": self._format_dt(self.last_monitor_time),
+        }
+
+        if self.last_error:
+            details["last_error"] = self.last_error
+
+        filtered = {k: v for k, v in details.items() if v is not None}
+        filtered["status"] = status
+        return filtered
+
+    @staticmethod
+    def _format_dt(value: Optional[datetime]) -> Optional[str]:
+        if not value:
+            return None
+        if value.tzinfo is None:
+            value = value.replace(tzinfo=timezone.utc)
+        return value.astimezone(timezone.utc).isoformat()
     
     async def _update_order_status(self):
         """更新订单状态"""
@@ -718,21 +789,33 @@ class TigerAdapter:
 
 async def main():
     """主函数"""
-    config = TradingConfig.load()
-    config.service.name = "tiger_adapter"
-    
-    adapter = TigerAdapter(config)
-    
-    try:
-        await adapter.start()
-        while True:
-            await asyncio.sleep(1)
-    except KeyboardInterrupt:
-        logger.info("Shutting down Tiger adapter...")
-        await adapter.stop()
 
+    parser = argparse.ArgumentParser(description="Tiger adapter service")
+    parser.add_argument(
+        "--env",
+        choices=["dev", "paper", "live"],
+        default="dev",
+        help="Environment to run in (default: dev)",
+    )
+    parser.add_argument(
+        "--port",
+        type=int,
+        default=8005,
+        help="HTTP port for health checks (default: 8005)",
+    )
+    parser.add_argument(
+        "--verbose",
+        action="store_true",
+        help="Enable verbose logging",
+    )
 
-if __name__ == "__main__":
+    args = parser.parse_args()
+
+    import logging
+
+    log_level = "DEBUG" if args.verbose else "INFO"
+    logging.basicConfig(level=getattr(logging, log_level), format='%(asctime)s [%(levelname)s] %(message)s')
+
     structlog.configure(
         processors=[
             structlog.stdlib.filter_by_level,
@@ -742,11 +825,42 @@ if __name__ == "__main__":
             structlog.processors.TimeStamper(fmt="iso"),
             structlog.processors.StackInfoRenderer(),
             structlog.processors.format_exc_info,
-            structlog.dev.ConsoleRenderer()
+            structlog.dev.ConsoleRenderer(),
         ],
         context_class=dict,
         logger_factory=structlog.stdlib.LoggerFactory(),
         cache_logger_on_first_use=True,
     )
-    
+
+    config = TradingConfig.load()
+    config.env.env = args.env
+    config.service.name = "tiger_adapter"
+
+    adapter: Optional[TigerAdapter] = None
+
+    try:
+        adapter = TigerAdapter(config, port=args.port)
+        await adapter.start()
+
+        logger.info(
+            "Tiger adapter running",
+            env=args.env,
+            port=args.port,
+            health_endpoint=f"http://localhost:{args.port}/health",
+        )
+
+        while True:
+            await asyncio.sleep(1)
+    except KeyboardInterrupt:
+        logger.info("Shutting down Tiger adapter...")
+    except Exception as exc:
+        if adapter:
+            adapter.last_error = str(exc)
+        logger.error("Tiger adapter error", error=str(exc), exc_info=True)
+    finally:
+        if adapter:
+            await adapter.stop()
+
+
+if __name__ == "__main__":
     asyncio.run(main())

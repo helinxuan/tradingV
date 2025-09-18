@@ -1,9 +1,10 @@
 """风控决策引擎"""
 
+import argparse
 import asyncio
 import os
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
 import structlog
@@ -12,6 +13,7 @@ from configs.base import MessageEnvelope, TradingConfig
 from infrastructure.clickhouse.client import create_client
 from infrastructure.kafka.consumer import AsyncConsumer
 from infrastructure.kafka.producer import AsyncProducer
+from services.common import ServiceHealthServer
 
 logger = structlog.get_logger()
 
@@ -225,8 +227,9 @@ class RiskCheckResult:
 class DecisionEngine:
     """风控决策引擎"""
 
-    def __init__(self, config: TradingConfig):
+    def __init__(self, config: TradingConfig, port: int = 8004):
         self.config = config
+        self.port = port
 
         self.producer = AsyncProducer(config)
         self.signal_consumer: Optional[AsyncConsumer] = None
@@ -257,25 +260,49 @@ class DecisionEngine:
         self.price_cache: Dict[str, Tuple[float, datetime]] = {}
         self.signal_topics = self._resolve_signal_topics()
 
+        self.running = False
+        self.start_time = datetime.now(timezone.utc)
+        self.last_signal_time: Optional[datetime] = None
+        self.last_order_time: Optional[datetime] = None
+        self.last_fill_time: Optional[datetime] = None
+        self.last_error: Optional[str] = None
+        self._risk_task: Optional[asyncio.Task] = None
+        self.last_risk_check_time: Optional[datetime] = None
+
+        self.health_server = ServiceHealthServer(self.port, self._health_status)
+
         logger.info("Decision engine initialized", topics=self.signal_topics)
 
     async def start(self):
         """启动决策引擎"""
+        self.last_error = None
         await self.producer.start()
         await self._load_positions()
         await self._start_signal_consumer()
         await self._start_fill_consumer()
-        asyncio.create_task(self._risk_monitor_loop())
-        logger.info("Decision engine started")
+        self._risk_task = asyncio.create_task(self._risk_monitor_loop())
+        self.running = True
+        self.start_time = datetime.now(timezone.utc)
+        await self.health_server.start()
+        logger.info("Decision engine started", port=self.port)
 
     async def stop(self):
         """停止决策引擎"""
+        self.running = False
+        if self._risk_task:
+            self._risk_task.cancel()
+            try:
+                await self._risk_task
+            except asyncio.CancelledError:
+                pass
+            self._risk_task = None
         if self.signal_consumer:
             await self.signal_consumer.stop()
         if self.fill_consumer:
             await self.fill_consumer.stop()
         await self.producer.stop()
         self.ch_client.disconnect()
+        await self.health_server.stop()
         logger.info("Decision engine stopped")
 
     def _resolve_signal_topics(self) -> List[str]:
@@ -365,7 +392,10 @@ class DecisionEngine:
         """处理交易信号"""
         try:
             signal = TradeSignal.from_envelope(envelope)
+            self.last_signal_time = datetime.now(timezone.utc)
+            self.last_error = None
         except ValueError as exc:
+            self.last_error = str(exc)
             logger.error("Invalid signal received", error=str(exc))
             return
 
@@ -554,13 +584,25 @@ class DecisionEngine:
             topic_type="orders",
         )
 
-        await self.producer.send_message(
-            topic=topic,
-            payload=order,
-            key=order["symbol"],
-            source="decision_engine",
-            trace_id=trace_id,
-        )
+        try:
+            await self.producer.send_message(
+                topic=topic,
+                payload=order,
+                key=order["symbol"],
+                source="decision_engine",
+                trace_id=trace_id,
+            )
+            self.last_order_time = datetime.now(timezone.utc)
+            self.last_error = None
+        except Exception as exc:
+            self.last_error = str(exc)
+            logger.error(
+                "Failed to send order",
+                client_oid=order.get("client_oid"),
+                symbol=order.get("symbol"),
+                error=str(exc),
+            )
+            raise
 
         self.pending_orders[order["client_oid"]] = order
         self._increment_order_counters()
@@ -611,10 +653,45 @@ class DecisionEngine:
                 await self._update_risk_metrics()
                 await self._check_stop_loss()
                 await self._check_anomalies()
+                self.last_risk_check_time = datetime.now(timezone.utc)
             except asyncio.CancelledError:
                 break
             except Exception as exc:
+                self.last_error = str(exc)
                 logger.error("Risk monitor error", error=str(exc))
+
+    def _health_status(self) -> Dict[str, Any]:
+        status = "healthy" if self.running else "starting"
+        if not self.signal_consumer or not self.fill_consumer:
+            status = "degraded"
+        if self.last_error:
+            status = "warning"
+
+        details: Dict[str, Any] = {
+            "service": "decision_engine",
+            "running": self.running,
+            "pending_orders": len(self.pending_orders),
+            "positions": len(self.positions),
+            "last_signal_time": self._format_dt(self.last_signal_time),
+            "last_order_time": self._format_dt(self.last_order_time),
+            "last_fill_time": self._format_dt(self.last_fill_time),
+            "last_risk_check": self._format_dt(self.last_risk_check_time),
+        }
+
+        if self.last_error:
+            details["last_error"] = self.last_error
+
+        filtered = {k: v for k, v in details.items() if v is not None}
+        filtered["status"] = status
+        return filtered
+
+    @staticmethod
+    def _format_dt(value: Optional[datetime]) -> Optional[str]:
+        if not value:
+            return None
+        if value.tzinfo is None:
+            value = value.replace(tzinfo=timezone.utc)
+        return value.astimezone(timezone.utc).isoformat()
 
     async def _update_risk_metrics(self):
         self._recalculate_capital()
@@ -699,7 +776,10 @@ class DecisionEngine:
         if client_oid and client_oid in self.pending_orders:
             self.pending_orders.pop(client_oid, None)
 
-        self.price_cache[symbol] = (price, datetime.utcnow())
+        now_ts = datetime.now(timezone.utc)
+        self.price_cache[symbol] = (price, now_ts)
+        self.last_fill_time = now_ts
+        self.last_error = None
 
         self._recalculate_capital()
         self._update_equity_metrics()
@@ -739,21 +819,32 @@ class DecisionEngine:
         )
 
 async def main():
-    config = TradingConfig.load()
-    config.service.name = "decision_engine"
+    parser = argparse.ArgumentParser(description="Decision engine service")
+    parser.add_argument(
+        "--env",
+        choices=["dev", "paper", "live"],
+        default="dev",
+        help="Environment to run in (default: dev)",
+    )
+    parser.add_argument(
+        "--port",
+        type=int,
+        default=8004,
+        help="HTTP port for health checks (default: 8004)",
+    )
+    parser.add_argument(
+        "--verbose",
+        action="store_true",
+        help="Enable verbose logging",
+    )
 
-    engine = DecisionEngine(config)
+    args = parser.parse_args()
 
-    try:
-        await engine.start()
-        while True:
-            await asyncio.sleep(1)
-    except KeyboardInterrupt:
-        logger.info("Shutting down decision engine...")
-        await engine.stop()
+    import logging
 
+    log_level = "DEBUG" if args.verbose else "INFO"
+    logging.basicConfig(level=getattr(logging, log_level), format='%(asctime)s [%(levelname)s] %(message)s')
 
-if __name__ == "__main__":
     structlog.configure(
         processors=[
             structlog.stdlib.filter_by_level,
@@ -770,4 +861,35 @@ if __name__ == "__main__":
         cache_logger_on_first_use=True,
     )
 
+    config = TradingConfig.load()
+    config.env.env = args.env
+    config.service.name = "decision_engine"
+
+    engine: Optional[DecisionEngine] = None
+
+    try:
+        engine = DecisionEngine(config, port=args.port)
+        await engine.start()
+
+        logger.info(
+            "Decision engine running",
+            env=args.env,
+            port=args.port,
+            health_endpoint=f"http://localhost:{args.port}/health",
+        )
+
+        while True:
+            await asyncio.sleep(1)
+    except KeyboardInterrupt:
+        logger.info("Shutting down decision engine...")
+    except Exception as exc:
+        if engine:
+            engine.last_error = str(exc)
+        logger.error("Decision engine error", error=str(exc), exc_info=True)
+    finally:
+        if engine:
+            await engine.stop()
+
+
+if __name__ == "__main__":
     asyncio.run(main())

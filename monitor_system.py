@@ -189,11 +189,14 @@ class SystemMonitor:
     
     async def _monitor_services(self):
         """监控服务健康状态"""
+        # 等待5秒让服务完全启动
+        await asyncio.sleep(5)
+        
         async with aiohttp.ClientSession() as session:
             while True:
                 for service_name, health_url in self.services.items():
                     try:
-                        async with session.get(health_url, timeout=2) as resp:
+                        async with session.get(health_url, timeout=5) as resp:
                             if resp.status == 200:
                                 self.service_health[service_name] = {
                                     'status': 'healthy',
@@ -205,12 +208,20 @@ class SystemMonitor:
                                     'last_check': datetime.now(),
                                     'error': f'HTTP {resp.status}'
                                 }
+                                logger.warning(f"Service health check failed", 
+                                             service=service_name, 
+                                             status=resp.status,
+                                             url=health_url)
                     except Exception as e:
                         self.service_health[service_name] = {
                             'status': 'error',
                             'last_check': datetime.now(),
                             'error': str(e)
                         }
+                        logger.warning(f"Service health check error", 
+                                     service=service_name, 
+                                     error=str(e),
+                                     url=health_url)
                 
                 await asyncio.sleep(10)  # 每10秒检查一次
     

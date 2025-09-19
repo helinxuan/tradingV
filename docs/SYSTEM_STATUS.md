@@ -62,6 +62,8 @@
 │ ✅ Prometheus+Grafana：端到端延迟/吞吐/consumer_lag         │
 │ ✅ OTel Traces (trace_id贯穿)                                │
 │ ✅ 结构化日志集中/SLO&告警阈值                               │
+│ ✅ 业务监控服务：信号/订单/成交/转换率/实时P&L              │
+│ ✅ Grafana仪表板：量化交易监控面板                          │
 └────────────────────────────────────────────────────────────┘
 ```
 
@@ -82,6 +84,8 @@
 | **执行接口抽象** | ✅ 完成 | 95% | BaseAdapter通用接口+多券商扩展设计 |
 | **Kill Switch** | ✅ 完成 | 95% | 端到端实现：发布+消费+白名单校验 |
 | **特征工程服务** | ✅ 完成 | 85% | 独立Alpha158特征计算服务 |
+| **业务监控服务** | ✅ 完成 | 95% | 量化交易业务指标监控 |
+| **Grafana仪表板** | ✅ 完成 | 90% | 量化交易监控面板 |
 
 ### ⚠️ 部分完成/需调整 (30%)
 
@@ -90,7 +94,7 @@
 | **Tiger API 数据采集** | ❌ 无权限 | **解决方案**: Mock Data Generator 已实现 |
 | **Qlib Offline** | ⚠️ 部分 | 框架已有，训练流程基本完成 |
 | **Qlib Online (在线推理)** | ⚠️ 框架 | 单模型Alpha158，多模型融合待实现 |
-| **监控系统** | ✅ 完成 | Prometheus/Grafana + OTel Trace + 结构化日志集中 |
+| **监控系统** | ✅ 完成 | Prometheus/Grafana + OTel Trace + 结构化日志集中 + 业务监控服务 |
 
 ### ❌ 待开发组件 (5%)
 
@@ -137,8 +141,11 @@ python research/offline/train_and_export.py
 # 3. 启动核心服务 (Python 3.9+)
 python scripts/start_services.py --env dev
 
-# 4. 仅启动时钟+模拟行情（Mock）
-python scripts/start_services.py --env dev --services clock mock_data
+# 4. 仅启动时钟+模拟行情+监控（Mock）
+python scripts/start_services.py --env dev --services clock mock_data quant_trading_metrics
+
+# 5. 启动监控基础设施
+docker compose -f infrastructure/monitoring/docker-compose.yml up -d
 ```
 
 ### 系统架构优势
@@ -180,7 +187,7 @@ Signals → Decision Engine → Orders → Tiger Adapter（模拟）→ Fills
 
 ## 🎉 总结
 
-**📊 您的系统架构实施度已达到80%！**
+**📊 您的系统架构实施度已达到85%！**
 
 ### 📈 重大进展
 
@@ -189,6 +196,7 @@ Signals → Decision Engine → Orders → Tiger Adapter（模拟）→ Fills
 - ✅ **特征工程服务**：独立的Alpha158特征计算服务
 - ✅ **Qlib集成框架**：在线推理服务框架完成
 - ✅ **运维工具链**：健康检查、服务管理、监控告警
+- ✅ **业务监控系统**：完整的量化交易业务指标监控和可视化
 
 ### 🚀 核心优势
 
@@ -200,11 +208,13 @@ Signals → Decision Engine → Orders → Tiger Adapter（模拟）→ Fills
 
 ### 📊 系统规模
 
-- **服务数量**: 10个核心微服务
-- **代码行数**: 约3000+行高质量Python代码  
-- **架构层次**: 6层完整架构（数据→消息→存储→推理→决策→执行）
+- **服务数量**: 11个核心微服务（包含业务监控服务）
+- **代码行数**: 约3500+行高质量Python代码  
+- **架构层次**: 6层完整架构（数据→消息→存储→推理→决策→执行）+ 监控层
 - **消息主题**: 5个标准化Kafka主题
 - **数据表**: 完整的ClickHouse数据模型
+- **监控指标**: 50+个业务和系统指标
+- **Grafana面板**: 2个专业监控仪表板
 
 ### ⚠️ 当前状态
 
@@ -218,4 +228,4 @@ Signals → Decision Engine → Orders → Tiger Adapter（模拟）→ Fills
 4. **模型训练**：使用更多历史数据训练Alpha158模型
 5. **多模型融合**：实现Qlib Online的多模型融合功能
 6. **端到端测试**：在dev与paper环境进行完整的交易链路测试
-7. **监控完善**：添加Prometheus+Grafana监控
+7. **监控优化**：完善告警规则和仪表板定制

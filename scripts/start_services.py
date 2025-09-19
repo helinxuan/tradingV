@@ -127,6 +127,16 @@ class ServiceManager:
                 health_check_interval=3.0,
                 priority=5,
                 health_check_endpoint="http://localhost:8005/health"
+            ),
+            "quant_trading_metrics": ServiceConfig(
+                name="Quant Trading Metrics Service",
+                module_path="services.monitoring.quant_trading_metrics_service",
+                port=9007,
+                dependencies=["clock"],  # 依赖时钟服务，但可以独立运行
+                startup_timeout=60,
+                health_check_interval=2.0,
+                priority=2,  # 早期启动，收集所有服务的指标
+                health_check_endpoint="http://localhost:9007/metrics"
             )
         }
     

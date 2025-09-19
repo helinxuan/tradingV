@@ -50,7 +50,7 @@ python scripts/start_services.py --action restart --service mock_data
 python scripts/start_services.py --action stop
 ```
 
-提示：服务ID包括 `clock`、`mock_data`、`qlib_online`、`decision_engine`、`tiger_adapter`。默认使用 `mock_data` 作为行情数据源，若需对接 Tiger 实盘请启用 `tiger_collector` 并准备好凭证。
+提示：服务ID包括 `clock`、`mock_data`、`qlib_online`、`decision_engine`、`tiger_adapter`、`quant_trading_metrics`。默认使用 `mock_data` 作为行情数据源，若需对接 Tiger 实盘请启用 `tiger_collector` 并准备好凭证。
 
 日志查看：上述 logs 子命令在 Linux/macOS 下依赖 tail。Windows 用户可直接打开 `logs/` 目录下对应服务的最新日志文件，或使用 PowerShell：
 
@@ -63,13 +63,29 @@ Get-Content .\logs\clock_*.log -Wait
 ```bash
 # 启动 Prometheus + Grafana 监控栈
 docker compose -f infrastructure/monitoring/docker-compose.yml up -d
+
+# 启动交易系统（包含业务监控服务）
+python scripts/start_services.py --env dev
 ```
 
-- **Prometheus**: http://localhost:9090
-- **Grafana**: http://localhost:3000 （默认账号 `admin/admin`）
-- **默认监控端口**: 各服务的 HTTP 端口 + 1000，例如 clock → `9001`、mock → `9002`、qlib → `9003`、decision → `9004`、tiger → `9005`
-- **结构化日志**: 所有服务日志汇总到 `logs/centralized.log`，字段包含 `trace_id`/`span_id`/`service`
-- **OTel Trace**: Kafka 生产/消费全链路自动注入 trace，上述日志与 Prometheus 指标均带有 `trace_id`
+**监控服务**：
+- **Prometheus**: http://localhost:9090 - 指标收集与存储
+- **Grafana**: http://localhost:3000 - 可视化仪表板（默认账号 `admin/admin`）
+- **业务监控服务**: http://localhost:9007/metrics - 量化交易业务指标
+
+**监控端口**：
+- 系统指标：各服务的 HTTP 端口 + 1000（clock → `9001`、mock → `9002`、qlib → `9003`、decision → `9004`、tiger → `9005`）
+- 业务指标：`quant_trading_metrics` → `9007`
+
+**监控功能**：
+- **系统监控**: 服务健康、性能指标、资源使用
+- **业务监控**: 信号生成、订单执行、成交处理、转换率、实时P&L
+- **链路追踪**: OpenTelemetry 分布式追踪，trace_id 贯穿全链路
+- **结构化日志**: 所有服务日志汇总到 `logs/centralized.log`，包含 `trace_id`/`span_id`/`service`
+
+**Grafana 仪表板**：
+- 量化交易监控面板：实时业务指标、转换率分析、风险监控
+- 系统可观测性面板：服务健康、性能指标、链路追踪
 
 > 若在 Linux 环境中无法访问 `host.docker.internal`，请将 `infrastructure/monitoring/prometheus.yml` 中的目标地址替换为宿主机实际 IP。
 
@@ -90,26 +106,30 @@ tradingV/
 ├── configs/              # 环境与连接配置（.env、dev.yaml 等）
 ├── services/             # 业务服务（可独立运行）
 │   ├── clock/            # 权威时钟（系统节拍）
+│   ├── common/           # 通用服务组件
+│   ├── data/             # 数据服务
 │   ├── data_collectors/  # 行情采集：mock / tiger
-│   ├── qlib_online/      # 在线推理（Alpha158）
 │   ├── features/         # 在线特征计算
 │   ├── decision/         # 风控与下单决策
-│   └── execution/        # 券商适配（tiger / ib）
+│   ├── execution/        # 券商适配（tiger / ib）
+│   ├── monitoring/       # 业务监控服务
+│   └── qlib_online/      # 在线推理（Alpha158）
 ├── infrastructure/       # 基础设施接入
 │   ├── kafka/            # 生产/消费封装
-│   └── clickhouse/       # DDL、客户端及文档
+│   ├── clickhouse/       # DDL、客户端及文档
+│   └── monitoring/       # 监控基础设施（Prometheus/Grafana）
 ├── research/             # 研究与训练（离线）
 │   └── offline/          # 训练脚本与工作流
 ├── features/             # 表达式库（Alpha158）
+├── monitoring/           # 可观测性模块（OTel/日志）
 ├── scripts/              # 运维脚本（启动/健康/熔断）
 ├── models/               # 模型仓库（版本化）
 ├── data/                 # 数据输出/缓存
 ├── logs/                 # 服务日志
 ├── docs/                 # 文档（总览/状态）
 ├── init.py               # 一键初始化
-├── monitor_system.py     # 系统监控入口
-├── monitor_signals.py    # 信号监控入口
-└── requirements.txt      # 依赖清单
+├── requirements.txt      # 依赖清单
+└── 使用指南.md           # 使用指南
 ```
 
 ## 🛠️ 核心组件
@@ -144,6 +164,14 @@ tradingV/
 - 幂等性保证
 - ⚠️ 自动重连（待实现）
 - 对账机制
+
+### Quant Trading Metrics Service
+量化交易业务监控：
+- 信号生成监控（信号数量、质量、延迟）
+- 订单执行监控（下单成功率、执行延迟、成交率）
+- 风险监控（风控拦截、仓位监控、实时P&L）
+- 转换率分析（信号→订单、订单→成交）
+- 系统健康监控（服务状态、资源使用、错误率）
 
 ## 📋 配置说明
 
@@ -194,10 +222,11 @@ services:
 ### 服务启动顺序
 1. Kafka + ClickHouse
 2. Clock Service
-3. Mock Data Generator（或 Tiger Collector）
-4. Qlib Online
-5. Decision Engine
-6. Tiger Adapter
+3. Quant Trading Metrics Service（业务监控）
+4. Mock Data Generator（或 Tiger Collector）
+5. Qlib Online
+6. Decision Engine
+7. Tiger Adapter
 
 ### 监控指标
 - 端到端延迟 < 1s (P95)
@@ -291,7 +320,11 @@ python research/offline/train_and_export.py
 - [x] 实盘风控系统 - **完成**
 
 #### 阶段五：监控与优化
-- [x] Prometheus 监控指标
+- [x] Prometheus 监控指标 - **完成**
+- [x] Grafana 可视化仪表板 - **完成**
+- [x] 业务监控服务 (Quant Trading Metrics) - **完成**
+- [x] OpenTelemetry 分布式追踪 - **完成**
+- [x] 结构化日志集中 - **完成**
 - [ ] 性能优化
 - [ ] 自动化测试套件
 

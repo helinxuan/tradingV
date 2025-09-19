@@ -19,7 +19,7 @@ from prometheus_client import Counter, Gauge, Histogram, start_http_server
 from opentelemetry import trace
 from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import TracerProvider
-from opentelemetry.sdk.trace.export import BatchSpanProcessor, ConsoleSpanExporter, OTLPSpanExporter
+from opentelemetry.sdk.trace.export import BatchSpanProcessor, ConsoleSpanExporter
 from opentelemetry.trace import (
     NonRecordingSpan,
     Span,
@@ -233,12 +233,16 @@ class Observability:
         endpoint = otlp_endpoint or os.getenv("OTEL_EXPORTER_OTLP_ENDPOINT")
         if endpoint:
             try:
+                # Try to import OTLP exporter dynamically
+                from opentelemetry.exporter.otlp.proto.grpc.trace_exporter import OTLPSpanExporter
                 exporter = OTLPSpanExporter(endpoint=endpoint)
                 logger.info(
                     "Configured OTLP trace exporter",
                     endpoint=endpoint,
                     service=self.service_name,
                 )
+            except ImportError:
+                logger.warning("OTLP exporter not available, install opentelemetry-exporter-otlp")
             except Exception as exc:  # pragma: no cover - defensive logging
                 logger.warning("Failed to configure OTLP exporter, falling back to console", error=str(exc))
 

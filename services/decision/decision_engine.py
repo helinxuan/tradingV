@@ -13,71 +13,10 @@ from configs.base import MessageEnvelope, TradingConfig
 from infrastructure.clickhouse.client import create_client
 from infrastructure.kafka.consumer import AsyncConsumer
 from infrastructure.kafka.producer import AsyncProducer
-from services.common import ServiceHealthServer
+from services.common import Position, ServiceHealthServer
 from monitoring import Observability, SLOConfig, setup_observability
 
 logger = structlog.get_logger()
-
-
-@dataclass
-class Position:
-    """持仓信息"""
-
-    symbol: str
-    quantity: int = 0
-    avg_cost: float = 0.0
-    market_value: float = 0.0
-    unrealized_pnl: float = 0.0
-    realized_pnl: float = 0.0
-
-    @classmethod
-    def empty(cls, symbol: str) -> "Position":
-        return cls(symbol=symbol)
-
-    @property
-    def exposure(self) -> float:
-        return self.market_value
-
-    def apply_fill(self, side: str, quantity: int, price: float, commission: float = 0.0) -> float:
-        """根据成交更新持仓并返回实现盈亏"""
-
-        if quantity <= 0:
-            return 0.0
-
-        direction = 1 if side.lower() == "buy" else -1
-        remaining_qty = quantity
-        realized_pnl = 0.0
-
-        if self.quantity == 0 or self.quantity * direction >= 0:
-            total_quantity = abs(self.quantity) + remaining_qty
-            weighted_cost = self.avg_cost * abs(self.quantity) + price * remaining_qty
-            self.quantity += direction * remaining_qty
-            if total_quantity > 0:
-                self.avg_cost = weighted_cost / total_quantity
-        else:
-            existing_qty = abs(self.quantity)
-            closing_qty = min(existing_qty, remaining_qty)
-            realized_multiplier = 1 if self.quantity > 0 else -1
-            realized_pnl += (price - self.avg_cost) * closing_qty * realized_multiplier
-            self.quantity += direction * closing_qty
-            remaining_qty -= closing_qty
-
-            if self.quantity == 0:
-                self.avg_cost = 0.0
-
-            if remaining_qty > 0:
-                self.quantity = direction * remaining_qty
-                self.avg_cost = price
-
-        self.market_value = abs(self.quantity) * price
-        if self.quantity != 0:
-            self.unrealized_pnl = (price - self.avg_cost) * self.quantity
-        else:
-            self.unrealized_pnl = 0.0
-
-        realized_pnl -= commission
-        self.realized_pnl += realized_pnl
-        return realized_pnl
 
 
 @dataclass
@@ -345,7 +284,7 @@ class DecisionEngine:
     async def _load_positions(self):
         """从数据库加载持仓"""
         query = """
-        SELECT symbol, quantity, avg_cost, market_value, unrealized_pnl
+        SELECT symbol, quantity, avg_cost, market_value, unrealized_pnl, realized_pnl, strategy
         FROM trading.positions_snapshot
         WHERE timestamp = (
             SELECT max(timestamp) FROM trading.positions_snapshot
@@ -367,6 +306,8 @@ class DecisionEngine:
                 avg_cost=float(row[2] or 0.0),
                 market_value=abs(float(row[3] or 0.0)),
                 unrealized_pnl=float(row[4] or 0.0),
+                realized_pnl=float(row[5] or 0.0),
+                strategy=str(row[6]) if len(row) > 6 and row[6] else "default",
             )
             self.positions[symbol] = position
             if position.quantity != 0 and position.avg_cost > 0:
@@ -804,6 +745,9 @@ class DecisionEngine:
             return
 
         position = self.positions.get(symbol, Position.empty(symbol))
+        strategy = fill.get("strategy")
+        if strategy:
+            position.strategy = strategy
         realized = position.apply_fill(side, quantity, price, commission)
 
         if position.quantity == 0:

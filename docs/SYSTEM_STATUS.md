@@ -81,6 +81,7 @@
 | **运维工具** | ✅ 完成 | 95% | init/health_check/start_services |
 | **Decision Engine** | ✅ 完成 | 90% | 信号→下单链路、风控基线就绪 |
 | **Tiger Adapter** | ✅ 完成 | 85% | 模拟执行打通，实盘路径待验证 |
+| **Order Persistence Service** | ✅ 完成 | 90% | Kafka→ClickHouse 订单/成交落地 + 持仓快照 |
 | **执行接口抽象** | ✅ 完成 | 95% | BaseAdapter通用接口+多券商扩展设计 |
 | **Kill Switch** | ✅ 完成 | 95% | 端到端实现：发布+消费+白名单校验 |
 | **特征工程服务** | ✅ 完成 | 85% | 独立Alpha158特征计算服务 |

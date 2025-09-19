@@ -128,6 +128,16 @@ class ServiceManager:
                 priority=5,
                 health_check_endpoint="http://localhost:8005/health"
             ),
+            "order_persistence": ServiceConfig(
+                name="Order Persistence Service",
+                module_path="services.execution.order_persistence_service",
+                port=8006,
+                dependencies=["tiger_adapter"],
+                startup_timeout=120,
+                health_check_interval=3.0,
+                priority=6,
+                health_check_endpoint="http://localhost:8006/health"
+            ),
             "quant_trading_metrics": ServiceConfig(
                 name="Quant Trading Metrics Service",
                 module_path="services.monitoring.quant_trading_metrics_service",

@@ -7,16 +7,19 @@
 
 import asyncio
 import json
+import os
 import time
 import aiohttp
 from datetime import datetime, timedelta
 from collections import defaultdict, deque
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Any
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 import structlog
 from aiokafka import AIOKafkaConsumer
 from prometheus_client import Counter, Gauge, Histogram, Info, start_http_server
+from configs.base import TradingConfig
+from infrastructure.clickhouse.client import create_client
 from monitoring.observability import setup_observability
 
 logger = structlog.get_logger()
@@ -51,7 +54,49 @@ class QuantTradingMetricsService:
         self.service_name = service_name
         self.env = env
         self.metrics_port = metrics_port
-        
+
+        # 运行时配置
+        self.config = TradingConfig.load()
+        self.config.env.env = env
+
+        self.kafka_bootstrap_servers = [
+            server.strip()
+            for server in self.config.env.kafka_bootstrap_servers.split(",")
+            if server.strip()
+        ]
+
+        strategies = self.config.risk.strategy_whitelist or ["momentum"]
+        # 去重并保持顺序
+        seen: Set[str] = set()
+        self.signal_topics: List[str] = []
+        for strategy in strategies:
+            topic = self.config.kafka_topics.format(
+                env=env,
+                topic_type="signals",
+                strategy=strategy,
+            )
+            if topic not in seen:
+                seen.add(topic)
+                self.signal_topics.append(topic)
+
+        self.topics = {
+            "orders": self.config.kafka_topics.format(env=env, topic_type="orders"),
+            "fills": self.config.kafka_topics.format(env=env, topic_type="fills"),
+            "market_data": self.config.kafka_topics.format(env=env, topic_type="market"),
+        }
+
+        # ClickHouse 客户端（用于读取持久化指标）
+        self.ch_client = create_client(
+            host=self.config.env.clickhouse_host,
+            port=self.config.env.clickhouse_http_port,
+            database=self.config.env.clickhouse_database,
+            username=self.config.env.clickhouse_user,
+            password=self.config.env.clickhouse_password,
+        )
+        self.persistence_poll_interval = float(
+            os.getenv("TRADING_METRICS_PERSISTENCE_POLL_INTERVAL", "30")
+        )
+
         # 设置监控
         self.obs = setup_observability(
             service_name=service_name,
@@ -59,39 +104,39 @@ class QuantTradingMetricsService:
             metrics_port=metrics_port,
             log_dir="logs"
         )
-        
+
         # 初始化指标
         self._setup_prometheus_metrics()
-        
+
         # 数据缓存
         self.model_metrics = defaultdict(ModelMetrics)
         self.strategy_metrics = defaultdict(StrategyMetrics)
         self.symbol_activity = defaultdict(lambda: defaultdict(int))
-        
+
+        # Prometheus 累计状态
+        self._order_counter_totals: Dict[Tuple[str, str, str, str, str, str], int] = defaultdict(int)
+        self._fill_counter_totals: Dict[Tuple[str, str, str, str], int] = defaultdict(int)
+        self._position_gauge_labels: Set[Tuple[str, str, str, str]] = set()
+        self._pnl_labels: Set[Tuple[str, str, str]] = set()
+
         # 时间序列数据
         self.signal_buffer = deque(maxlen=1000)
         self.order_buffer = deque(maxlen=1000)
         self.fill_buffer = deque(maxlen=1000)
         self.performance_buffer = deque(maxlen=100)
-        
+
         # 服务健康检查
         self.service_health = {}
         self.services = {
             "clock": "http://localhost:8001/health",
             "qlib_online": "http://localhost:8003/health",
             "decision_engine": "http://localhost:8004/health",
-            "tiger_adapter": "http://localhost:8005/health"
+            "tiger_adapter": "http://localhost:8005/health",
+            "order_persistence": "http://localhost:8006/health",
         }
-        
-        # Kafka topics
-        self.topics = {
-            "signals": f"signals.{env}.v1.momentum",
-            "orders": f"orders.unified.{env}.v1.core",
-            "fills": f"fills.{env}.v1.core",
-            "market_data": f"market.{env}.v1"
-        }
-        
-        self.consumers = {}
+
+        self.consumers: Dict[str, AIOKafkaConsumer] = {}
+        self._background_tasks: List[asyncio.Task] = []
         
     def _setup_prometheus_metrics(self):
         """设置Prometheus指标"""
@@ -147,6 +192,12 @@ class QuantTradingMetricsService:
             'quant_strategy_positions',
             'Current strategy positions',
             ['env', 'strategy', 'symbol', 'side']
+        )
+
+        self.account_state = Gauge(
+            'quant_account_state',
+            'Aggregated account snapshot metrics sourced from persistence',
+            ['env', 'metric']
         )
         
         # === 订单执行指标 ===
@@ -235,40 +286,54 @@ class QuantTradingMetricsService:
                    service=self.service_name,
                    env=self.env,
                    metrics_port=self.metrics_port)
-        
-        # 启动所有监控任务
-        tasks = [
-            asyncio.create_task(self._monitor_signals()),
-            asyncio.create_task(self._monitor_orders()),
-            asyncio.create_task(self._monitor_fills()),
-            asyncio.create_task(self._monitor_market_data()),
-            asyncio.create_task(self._monitor_services()),
-            asyncio.create_task(self._update_derived_metrics()),
-            asyncio.create_task(self._log_periodic_summary())
-        ]
-        
+
+        if self.ch_client:
+            await self._sync_persisted_metrics_once()
+
+        self._background_tasks = []
+        if self.signal_topics:
+            self._background_tasks.append(asyncio.create_task(self._monitor_signals()))
+        else:
+            logger.warning("未配置交易信号主题，信号监控将被跳过")
+
+        self._background_tasks.extend(
+            [
+                asyncio.create_task(self._monitor_orders()),
+                asyncio.create_task(self._monitor_fills()),
+                asyncio.create_task(self._monitor_market_data()),
+                asyncio.create_task(self._monitor_services()),
+                asyncio.create_task(self._update_derived_metrics()),
+                asyncio.create_task(self._log_periodic_summary()),
+            ]
+        )
+
+        if self.ch_client:
+            self._background_tasks.append(asyncio.create_task(self._monitor_persisted_state()))
+
         try:
-            await asyncio.gather(*tasks)
+            await asyncio.gather(*self._background_tasks)
         except KeyboardInterrupt:
             logger.info("收到停止信号，正在关闭监控服务")
         finally:
+            for task in self._background_tasks:
+                task.cancel()
             await self._cleanup()
 
     async def _monitor_signals(self):
         """监控交易信号 - 包含模型预测和策略信号"""
         consumer = AIOKafkaConsumer(
-            self.topics["signals"],
-            bootstrap_servers=['192.168.0.3:9092'],
-            group_id=f'comprehensive_metrics_signals_{int(time.time())}',
-            auto_offset_reset='latest',
+            *self.signal_topics,
+            bootstrap_servers=self.kafka_bootstrap_servers,
+            group_id=f'{self.config.env.kafka_group_id_prefix}.metrics.signals',
+            auto_offset_reset=self.config.env.kafka_auto_offset_reset,
             value_deserializer=lambda x: json.loads(x.decode('utf-8'))
         )
-        
+
         self.consumers['signals'] = consumer
-        
+
         try:
             await consumer.start()
-            logger.info("开始监控交易信号", topic=self.topics["signals"])
+            logger.info("开始监控交易信号", topics=self.signal_topics)
             
             async for message in consumer:
                 try:
@@ -378,12 +443,12 @@ class QuantTradingMetricsService:
         """监控订单执行"""
         consumer = AIOKafkaConsumer(
             self.topics["orders"],
-            bootstrap_servers=['192.168.0.3:9092'],
-            group_id=f'comprehensive_metrics_orders_{int(time.time())}',
-            auto_offset_reset='latest',
+            bootstrap_servers=self.kafka_bootstrap_servers,
+            group_id=f'{self.config.env.kafka_group_id_prefix}.metrics.orders',
+            auto_offset_reset=self.config.env.kafka_auto_offset_reset,
             value_deserializer=lambda x: json.loads(x.decode('utf-8'))
         )
-        
+
         self.consumers['orders'] = consumer
         
         try:
@@ -401,8 +466,16 @@ class QuantTradingMetricsService:
                     status = payload.get('status', 'unknown')
                     order_type = payload.get('order_type', 'market')
                     client_signal_id = payload.get('client_signal_id')
-                    
+
                     # 订单统计
+                    order_labels = (
+                        self.env,
+                        symbol,
+                        side,
+                        order_type,
+                        strategy,
+                        status,
+                    )
                     self.orders_total.labels(
                         env=self.env,
                         symbol=symbol,
@@ -411,6 +484,7 @@ class QuantTradingMetricsService:
                         strategy=strategy,
                         status=status
                     ).inc()
+                    self._order_counter_totals[order_labels] += 1
                     
                     # 新订单处理
                     if status in ['pending', 'new', None]:
@@ -468,12 +542,12 @@ class QuantTradingMetricsService:
         """监控成交执行"""
         consumer = AIOKafkaConsumer(
             self.topics["fills"],
-            bootstrap_servers=['192.168.0.3:9092'],
-            group_id=f'comprehensive_metrics_fills_{int(time.time())}',
-            auto_offset_reset='latest',
+            bootstrap_servers=self.kafka_bootstrap_servers,
+            group_id=f'{self.config.env.kafka_group_id_prefix}.metrics.fills',
+            auto_offset_reset=self.config.env.kafka_auto_offset_reset,
             value_deserializer=lambda x: json.loads(x.decode('utf-8'))
         )
-        
+
         self.consumers['fills'] = consumer
         
         try:
@@ -490,14 +564,21 @@ class QuantTradingMetricsService:
                     strategy = payload.get('strategy', 'unknown')
                     fill_price = payload.get('fill_price', 0.0)
                     fill_quantity = payload.get('fill_quantity', 0.0)
-                    
+
                     # 成交统计
+                    fill_labels = (
+                        self.env,
+                        symbol,
+                        side,
+                        strategy,
+                    )
                     self.fills_total.labels(
                         env=self.env,
                         symbol=symbol,
                         side=side,
                         strategy=strategy
                     ).inc()
+                    self._fill_counter_totals[fill_labels] += 1
                     
                     # 更新策略统计
                     self.strategy_metrics[strategy].fills_received += 1
@@ -536,12 +617,12 @@ class QuantTradingMetricsService:
             try:
                 consumer = AIOKafkaConsumer(
                     self.topics["market_data"],
-                    bootstrap_servers=['192.168.0.3:9092'],
-                    group_id=f'comprehensive_metrics_market_{int(time.time())}',
-                    auto_offset_reset='latest',
+                    bootstrap_servers=self.kafka_bootstrap_servers,
+                    group_id=f'{self.config.env.kafka_group_id_prefix}.metrics.market',
+                    auto_offset_reset=self.config.env.kafka_auto_offset_reset,
                     value_deserializer=lambda x: json.loads(x.decode('utf-8'))
                 )
-                
+
                 self.consumers['market_data'] = consumer
                 await consumer.start()
                 logger.info("开始监控市场数据", topic=self.topics["market_data"])
@@ -578,10 +659,189 @@ class QuantTradingMetricsService:
             except Exception as e:
                 logger.error("市场数据监控出错", error=str(e))
 
+    async def _monitor_persisted_state(self):
+        """定期同步 ClickHouse 中的持久化指标"""
+        while True:
+            try:
+                await self._sync_persisted_metrics_once()
+            except Exception as exc:  # pragma: no cover - 防御性记录
+                logger.warning("同步持久化指标失败", error=str(exc))
+            await asyncio.sleep(self.persistence_poll_interval)
+
+    async def _sync_persisted_metrics_once(self):
+        if not self.ch_client:
+            return
+        await asyncio.to_thread(self._refresh_persisted_metrics)
+
+    def _refresh_persisted_metrics(self) -> None:
+        """从 ClickHouse 查询最新订单/成交/持仓快照并更新指标"""
+
+        env = self.env
+
+        # 订单累计
+        try:
+            order_rows = self.ch_client.execute(
+                """
+                SELECT symbol, side, order_type, strategy, status, count() AS cnt
+                FROM trading.orders_unified_core
+                WHERE env = %(env)s
+                GROUP BY symbol, side, order_type, strategy, status
+                """,
+                {"env": env},
+            )
+        except Exception as exc:  # pragma: no cover - 仅日志
+            logger.warning("查询订单持久化数据失败", error=str(exc))
+            order_rows = []
+
+        for symbol, side, order_type, strategy, status, count in order_rows:
+            labels = (
+                env,
+                self._label_value(symbol),
+                self._label_value(side),
+                self._label_value(order_type, default="market"),
+                self._label_value(strategy, default="default"),
+                self._label_value(status, default="pending"),
+            )
+            recorded = self._order_counter_totals.get(labels, 0)
+            if count > recorded:
+                self.orders_total.labels(
+                    env=labels[0],
+                    symbol=labels[1],
+                    side=labels[2],
+                    order_type=labels[3],
+                    strategy=labels[4],
+                    status=labels[5],
+                ).inc(count - recorded)
+                self._order_counter_totals[labels] = count
+
+        # 成交累计
+        try:
+            fill_rows = self.ch_client.execute(
+                """
+                SELECT symbol, side, strategy, count() AS cnt
+                FROM trading.fills_core
+                WHERE env = %(env)s
+                GROUP BY symbol, side, strategy
+                """,
+                {"env": env},
+            )
+        except Exception as exc:  # pragma: no cover - 仅日志
+            logger.warning("查询成交持久化数据失败", error=str(exc))
+            fill_rows = []
+
+        for symbol, side, strategy, count in fill_rows:
+            labels = (
+                env,
+                self._label_value(symbol),
+                self._label_value(side),
+                self._label_value(strategy, default="default"),
+            )
+            recorded = self._fill_counter_totals.get(labels, 0)
+            if count > recorded:
+                self.fills_total.labels(
+                    env=labels[0],
+                    symbol=labels[1],
+                    side=labels[2],
+                    strategy=labels[3],
+                ).inc(count - recorded)
+                self._fill_counter_totals[labels] = count
+
+        # 最新持仓快照
+        latest_position_ts = None
+        try:
+            ts_rows = self.ch_client.execute(
+                "SELECT max(timestamp) FROM trading.positions_snapshot WHERE env = %(env)s",
+                {"env": env},
+            )
+            if ts_rows and ts_rows[0][0] is not None:
+                latest_position_ts = ts_rows[0][0]
+        except Exception as exc:  # pragma: no cover - 仅日志
+            logger.warning("查询持仓快照时间失败", error=str(exc))
+
+        active_labels: Set[Tuple[str, str, str, str]] = set()
+        active_pnl_labels: Set[Tuple[str, str, str]] = set()
+        if latest_position_ts:
+            try:
+                position_rows = self.ch_client.execute(
+                    """
+                    SELECT symbol, strategy, quantity, unrealized_pnl, realized_pnl
+                    FROM trading.positions_snapshot
+                    WHERE env = %(env)s AND timestamp = %(ts)s
+                    """,
+                    {"env": env, "ts": latest_position_ts},
+                )
+            except Exception as exc:  # pragma: no cover - 仅日志
+                logger.warning("查询持仓快照失败", error=str(exc))
+                position_rows = []
+
+            for symbol, strategy, quantity, unrealized_pnl, realized_pnl in position_rows:
+                symbol_label = self._label_value(symbol)
+                strategy_label = self._label_value(strategy, default="default")
+                qty = float(quantity or 0.0)
+                side_label = "long" if qty >= 0 else "short"
+                if qty != 0:
+                    active_labels.add((env, strategy_label, symbol_label, side_label))
+                    self.position_sizes.labels(
+                        env=env,
+                        strategy=strategy_label,
+                        symbol=symbol_label,
+                        side=side_label,
+                    ).set(abs(qty))
+                pnl_value = float(unrealized_pnl or 0.0) + float(realized_pnl or 0.0)
+                self.realtime_pnl.labels(
+                    env=env,
+                    strategy=strategy_label,
+                    symbol=symbol_label,
+                ).set(pnl_value)
+                active_pnl_labels.add((env, strategy_label, symbol_label))
+
+        stale_labels = self._position_gauge_labels - active_labels
+        for label in stale_labels:
+            env_label, strategy_label, symbol_label, side_label = label
+            self.position_sizes.labels(
+                env=env_label,
+                strategy=strategy_label,
+                symbol=symbol_label,
+                side=side_label,
+            ).set(0)
+        self._position_gauge_labels = active_labels
+
+        stale_pnl_labels = self._pnl_labels - active_pnl_labels
+        for label in stale_pnl_labels:
+            env_label, strategy_label, symbol_label = label
+            self.realtime_pnl.labels(
+                env=env_label,
+                strategy=strategy_label,
+                symbol=symbol_label,
+            ).set(0)
+        self._pnl_labels = active_pnl_labels
+
+        # 账户快照
+        try:
+            account_rows = self.ch_client.execute(
+                """
+                SELECT cash_balance, total_equity, total_pnl
+                FROM trading.account_snapshot
+                WHERE env = %(env)s
+                ORDER BY timestamp DESC
+                LIMIT 1
+                """,
+                {"env": env},
+            )
+        except Exception as exc:  # pragma: no cover - 仅日志
+            logger.warning("查询账户快照失败", error=str(exc))
+            account_rows = []
+
+        if account_rows:
+            cash_balance, total_equity, total_pnl = account_rows[0]
+            self.account_state.labels(env=env, metric="cash_balance").set(float(cash_balance or 0.0))
+            self.account_state.labels(env=env, metric="total_equity").set(float(total_equity or 0.0))
+            self.account_state.labels(env=env, metric="total_pnl").set(float(total_pnl or 0.0))
+
     async def _monitor_services(self):
         """监控服务健康状态"""
         await asyncio.sleep(5)  # 等待服务启动
-        
+
         async with aiohttp.ClientSession() as session:
             while True:
                 for service_name, health_url in self.services.items():
@@ -713,6 +973,21 @@ class QuantTradingMetricsService:
                 await consumer.stop()
             except:
                 pass
+
+        if self.ch_client:
+            try:
+                self.ch_client.disconnect()
+            except Exception:  # pragma: no cover - best effort
+                pass
+
+    @staticmethod
+    def _label_value(value: Any, default: str = "unknown") -> str:
+        if value is None:
+            return default
+        if isinstance(value, str):
+            stripped = value.strip()
+            return stripped if stripped else default
+        return str(value)
 
 
 async def main():

@@ -83,6 +83,8 @@ class MessageEnvelope:
     """标准消息信封"""
     schema_ver: str = "1.0.0"
     trace_id: str = ""
+    trace_parent: str = ""
+    trace_state: str = ""
     env: str = "dev"
     is_replay: bool = False
     source: str = ""
@@ -95,6 +97,8 @@ class MessageEnvelope:
         return {
             "schema_ver": self.schema_ver,
             "trace_id": self.trace_id,
+            "trace_parent": self.trace_parent,
+            "trace_state": self.trace_state,
             "env": self.env,
             "is_replay": self.is_replay,
             "source": self.source,

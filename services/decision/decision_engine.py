@@ -5,6 +5,7 @@ import asyncio
 import os
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 import structlog
@@ -14,6 +15,15 @@ from infrastructure.clickhouse.client import create_client
 from infrastructure.kafka.consumer import AsyncConsumer
 from infrastructure.kafka.producer import AsyncProducer
 from services.common import ServiceHealthServer
+from services.common.observability import (
+    LoggingSettings,
+    PrometheusSettings,
+    SLOThresholds,
+    TracingSettings,
+    get_observability,
+    setup_observability,
+    shutdown_observability,
+)
 
 logger = structlog.get_logger()
 
@@ -275,6 +285,8 @@ class DecisionEngine:
 
         self.health_server = ServiceHealthServer(self.port, self._health_status)
 
+        self.observability = get_observability()
+
         logger.info("Decision engine initialized", topics=self.signal_topics)
 
     async def start(self):
@@ -416,6 +428,8 @@ class DecisionEngine:
             logger.warning("Signal ignored due to trading disabled by admin")
             return
 
+        operation_started = datetime.now(timezone.utc)
+
         try:
             signal = TradeSignal.from_envelope(envelope)
             self.last_signal_time = datetime.now(timezone.utc)
@@ -454,6 +468,14 @@ class DecisionEngine:
 
         order = self._create_order_payload(intent)
         await self._send_order(order, trace_id=signal.signal_id or envelope.trace_id)
+
+        if self.observability:
+            duration = (
+                datetime.now(timezone.utc) - operation_started
+            ).total_seconds()
+            self.observability.record_operation_latency(
+                "decision_signal", duration
+            )
 
     def _build_order_intent(self, signal: TradeSignal, price: float) -> Optional[OrderIntent]:
         if price <= 0:
@@ -974,6 +996,24 @@ async def main():
         help="HTTP port for health checks (default: 8004)",
     )
     parser.add_argument(
+        "--metrics-port",
+        type=int,
+        default=9103,
+        help="Prometheus metrics exporter port (default: 9103)",
+    )
+    parser.add_argument(
+        "--otel-endpoint",
+        type=str,
+        default=None,
+        help="OTLP collector endpoint, e.g. http://localhost:4317",
+    )
+    parser.add_argument(
+        "--log-dir",
+        type=str,
+        default=None,
+        help="Optional directory to persist structured logs",
+    )
+    parser.add_argument(
         "--verbose",
         action="store_true",
         help="Enable verbose logging",
@@ -981,30 +1021,39 @@ async def main():
 
     args = parser.parse_args()
 
-    import logging
-
     log_level = "DEBUG" if args.verbose else "INFO"
-    logging.basicConfig(level=getattr(logging, log_level), format='%(asctime)s [%(levelname)s] %(message)s')
 
-    structlog.configure(
-        processors=[
-            structlog.stdlib.filter_by_level,
-            structlog.stdlib.add_logger_name,
-            structlog.stdlib.add_log_level,
-            structlog.stdlib.PositionalArgumentsFormatter(),
-            structlog.processors.TimeStamper(fmt="iso"),
-            structlog.processors.StackInfoRenderer(),
-            structlog.processors.format_exc_info,
-            structlog.dev.ConsoleRenderer(),
-        ],
-        context_class=dict,
-        logger_factory=structlog.stdlib.LoggerFactory(),
-        cache_logger_on_first_use=True,
+    logging_settings = LoggingSettings(
+        level=log_level,
+        json_output=True,
+        log_dir=Path(args.log_dir) if args.log_dir else None,
+    )
+    prometheus_settings = PrometheusSettings(port=args.metrics_port)
+    tracing_settings = TracingSettings(
+        enabled=True,
+        service_version="1.0.0",
+        exporter_endpoint=args.otel_endpoint,
+    )
+    slo_thresholds = SLOThresholds(
+        max_end_to_end_latency_seconds=60,
+        max_consumer_lag=20,
+        min_throughput_per_minute=1,
+    )
+
+    setup_observability(
+        service_name="decision_engine",
+        environment=args.env,
+        prometheus=prometheus_settings,
+        tracing=tracing_settings,
+        logging_settings=logging_settings,
+        slo_thresholds=slo_thresholds,
+        extra_labels={"component": "decision"},
     )
 
     config = TradingConfig.load()
     config.env.env = args.env
     config.service.name = "decision_engine"
+    config.service.metrics_port = args.metrics_port
 
     engine: Optional[DecisionEngine] = None
 
@@ -1018,6 +1067,10 @@ async def main():
             port=args.port,
             health_endpoint=f"http://localhost:{args.port}/health",
         )
+        logger.info(
+            "Prometheus exporter",
+            endpoint=f"http://localhost:{args.metrics_port}/metrics",
+        )
 
         while True:
             await asyncio.sleep(1)
@@ -1030,6 +1083,7 @@ async def main():
     finally:
         if engine:
             await engine.stop()
+        shutdown_observability()
 
 
 if __name__ == "__main__":

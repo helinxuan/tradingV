@@ -1,6 +1,5 @@
 """Kafka 消费者封装"""
 import asyncio
-import json
 from typing import Any, Callable, Dict, List, Optional
 from datetime import datetime
 from aiokafka import AIOKafkaConsumer
@@ -9,6 +8,7 @@ import structlog
 import orjson
 
 from configs.base import MessageEnvelope, TradingConfig
+from services.common.observability import get_observability
 
 logger = structlog.get_logger()
 
@@ -30,6 +30,7 @@ class AsyncConsumer:
         self.consumer: Optional[AIOKafkaConsumer] = None
         self._running = False
         self._task: Optional[asyncio.Task] = None
+        self.observability = get_observability()
     
     async def start(self):
         """启动消费者"""
@@ -73,22 +74,59 @@ class AsyncConsumer:
                         try:
                             # 解析消息信封
                             envelope = self._parse_envelope(msg.value)
-                            
+
                             # 环境过滤
                             if not self._should_process(envelope):
                                 continue
-                            
-                            # 调用处理器
-                            await self.handler(envelope)
-                            
+
+                            carrier: Dict[str, str] = {}
+                            if envelope.trace_parent:
+                                carrier["traceparent"] = envelope.trace_parent
+                            if envelope.trace_state:
+                                carrier["tracestate"] = envelope.trace_state
+
+                            context = self.observability.extract_trace_context(carrier)
+                            attributes = {
+                                "kafka.topic": topic_partition.topic,
+                                "kafka.partition": topic_partition.partition,
+                                "kafka.offset": msg.offset,
+                            }
+
+                            with self.observability.start_span(
+                                "kafka.consume", context=context, attributes=attributes
+                            ):
+                                self.observability.record_consume(
+                                    topic_partition.topic, envelope.event_time
+                                )
+                                await self.handler(envelope)
+
                         except Exception as e:
-                            logger.error("Failed to process message",
-                                       topic=topic_partition.topic,
-                                       partition=topic_partition.partition,
-                                       offset=msg.offset,
-                                       error=str(e))
+                            logger.error(
+                                "Failed to process message",
+                                topic=topic_partition.topic,
+                                partition=topic_partition.partition,
+                                offset=msg.offset,
+                                error=str(e),
+                            )
                             # 发送到 DLQ
                             await self._send_to_dlq(msg, str(e))
+
+                # 更新消费者延迟指标
+                if self.consumer and records:
+                    try:
+                        end_offsets = await self.consumer.end_offsets(list(records.keys()))
+                        for tp, messages in records.items():
+                            if not messages:
+                                continue
+                            highwater = end_offsets.get(tp)
+                            if highwater is None:
+                                continue
+                            lag = max(highwater - (messages[-1].offset + 1), 0)
+                            self.observability.record_consumer_lag(
+                                tp.topic, tp.partition, lag
+                            )
+                    except Exception as exc:
+                        logger.warning("Failed to compute consumer lag", error=str(exc))
                 
             except asyncio.CancelledError:
                 break
@@ -101,6 +139,8 @@ class AsyncConsumer:
         return MessageEnvelope(
             schema_ver=data.get("schema_ver", "1.0.0"),
             trace_id=data.get("trace_id", ""),
+            trace_parent=data.get("trace_parent", ""),
+            trace_state=data.get("trace_state", ""),
             env=data.get("env", "dev"),
             is_replay=data.get("is_replay", False),
             source=data.get("source", ""),
@@ -141,7 +181,7 @@ class SyncConsumer:
         self.config = config
         self.topics = topics
         self.group_id = f"{config.env.kafka_group_id_prefix}.{group_id}"
-        
+
         self.consumer = KafkaConsumer(
             *topics,
             bootstrap_servers=config.env.kafka_bootstrap_servers.split(','),
@@ -152,22 +192,40 @@ class SyncConsumer:
             auto_commit_interval_ms=5000,
             max_poll_records=100
         )
-        
+
         logger.info("Sync consumer created",
                    topics=topics,
                    group_id=self.group_id)
-    
+        self.observability = get_observability()
+
     def consume(self, handler: Callable[[MessageEnvelope], None]):
         """消费消息"""
         for message in self.consumer:
             try:
                 envelope = self._parse_envelope(message.value)
-                
+
                 if not self._should_process(envelope):
                     continue
-                
-                handler(envelope)
-                
+
+                carrier: Dict[str, str] = {}
+                if envelope.trace_parent:
+                    carrier["traceparent"] = envelope.trace_parent
+                if envelope.trace_state:
+                    carrier["tracestate"] = envelope.trace_state
+
+                context = self.observability.extract_trace_context(carrier)
+                attributes = {
+                    "kafka.topic": message.topic,
+                    "kafka.partition": message.partition,
+                    "kafka.offset": message.offset,
+                }
+
+                with self.observability.start_span(
+                    "kafka.consume_sync", context=context, attributes=attributes
+                ):
+                    self.observability.record_consume(message.topic, envelope.event_time)
+                    handler(envelope)
+
             except Exception as e:
                 logger.error("Failed to process sync message",
                            topic=message.topic,
@@ -180,6 +238,8 @@ class SyncConsumer:
         return MessageEnvelope(
             schema_ver=data.get("schema_ver", "1.0.0"),
             trace_id=data.get("trace_id", ""),
+            trace_parent=data.get("trace_parent", ""),
+            trace_state=data.get("trace_state", ""),
             env=data.get("env", "dev"),
             is_replay=data.get("is_replay", False),
             source=data.get("source", ""),

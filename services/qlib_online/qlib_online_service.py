@@ -32,6 +32,15 @@ from infrastructure.kafka.consumer import AsyncConsumer
 from infrastructure.kafka.producer import AsyncProducer
 from configs.base import TradingConfig, MessageEnvelope
 from services.common import ServiceHealthServer
+from services.common.observability import (
+    LoggingSettings,
+    PrometheusSettings,
+    SLOThresholds,
+    TracingSettings,
+    get_observability,
+    setup_observability,
+    shutdown_observability,
+)
 
 logger = structlog.get_logger()
 
@@ -93,6 +102,8 @@ class QlibOnlineService:
 
         # 健康检查服务
         self.health_server = ServiceHealthServer(self.port, self._health_status)
+
+        self.observability = get_observability()
 
         logger.info(
             "Qlib Alpha158 service initialized",
@@ -243,6 +254,7 @@ class QlibOnlineService:
         """执行推理"""
         try:
             self.last_error = None
+            operation_started = datetime.now(timezone.utc)
             if not self.qlib_model or not self.alpha158_handler:
                 logger.warning("模型或处理器未加载，跳过推理")
                 return
@@ -336,6 +348,14 @@ class QlibOnlineService:
                 logger.info(" 信号发送完成", count=len(signals))
             else:
                 logger.info(" 本轮未生成信号")
+
+            if self.observability:
+                duration = (
+                    datetime.now(timezone.utc) - operation_started
+                ).total_seconds()
+                self.observability.record_operation_latency(
+                    "qlib_inference", duration
+                )
 
         except Exception as e:
             self.last_error = str(e)
@@ -486,6 +506,24 @@ async def main():
         help="HTTP port for health checks (default: 8003)",
     )
     parser.add_argument(
+        "--metrics-port",
+        type=int,
+        default=9102,
+        help="Prometheus metrics exporter port (default: 9102)",
+    )
+    parser.add_argument(
+        "--otel-endpoint",
+        type=str,
+        default=None,
+        help="OTLP collector endpoint, e.g. http://localhost:4317",
+    )
+    parser.add_argument(
+        "--log-dir",
+        type=str,
+        default=None,
+        help="Optional directory to persist structured logs",
+    )
+    parser.add_argument(
         "--verbose",
         action="store_true",
         help="Enable verbose logging",
@@ -493,30 +531,39 @@ async def main():
 
     args = parser.parse_args()
 
-    import logging
-
     log_level = "DEBUG" if args.verbose else "INFO"
-    logging.basicConfig(level=getattr(logging, log_level), format='%(asctime)s [%(levelname)s] %(message)s')
 
-    structlog.configure(
-        processors=[
-            structlog.stdlib.filter_by_level,
-            structlog.stdlib.add_logger_name,
-            structlog.stdlib.add_log_level,
-            structlog.stdlib.PositionalArgumentsFormatter(),
-            structlog.processors.TimeStamper(fmt="iso"),
-            structlog.processors.StackInfoRenderer(),
-            structlog.processors.format_exc_info,
-            structlog.dev.ConsoleRenderer(),
-        ],
-        context_class=dict,
-        logger_factory=structlog.stdlib.LoggerFactory(),
-        cache_logger_on_first_use=True,
+    logging_settings = LoggingSettings(
+        level=log_level,
+        json_output=True,
+        log_dir=Path(args.log_dir) if args.log_dir else None,
+    )
+    prometheus_settings = PrometheusSettings(port=args.metrics_port)
+    tracing_settings = TracingSettings(
+        enabled=True,
+        service_version="1.0.0",
+        exporter_endpoint=args.otel_endpoint,
+    )
+    slo_thresholds = SLOThresholds(
+        max_end_to_end_latency_seconds=120,
+        max_consumer_lag=10,
+        min_throughput_per_minute=1,
+    )
+
+    setup_observability(
+        service_name="qlib_alpha158_service",
+        environment=args.env,
+        prometheus=prometheus_settings,
+        tracing=tracing_settings,
+        logging_settings=logging_settings,
+        slo_thresholds=slo_thresholds,
+        extra_labels={"component": "qlib_online"},
     )
 
     config = TradingConfig.load()
     config.env.env = args.env
     config.service.name = "qlib_alpha158_service"
+    config.service.metrics_port = args.metrics_port
 
     service = QlibOnlineService(config, port=args.port)
 
@@ -529,6 +576,10 @@ async def main():
             port=args.port,
             health_endpoint=f"http://localhost:{args.port}/health",
         )
+        logger.info(
+            "Prometheus exporter",
+            endpoint=f"http://localhost:{args.metrics_port}/metrics",
+        )
 
         while True:
             await asyncio.sleep(1)
@@ -539,6 +590,7 @@ async def main():
         logger.error("服务运行异常", error=str(e))
     finally:
         await service.stop()
+        shutdown_observability()
 
 
 if __name__ == "__main__":

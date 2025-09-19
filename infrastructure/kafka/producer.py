@@ -1,15 +1,16 @@
 """Kafka 生产者封装"""
-import json
 import uuid
 from typing import Any, Dict, Optional
-from datetime import datetime, timezone
 import asyncio
 from aiokafka import AIOKafkaProducer
 from kafka import KafkaProducer
 import structlog
 import orjson
 
+from opentelemetry import trace
+
 from configs.base import MessageEnvelope, TradingConfig
+from services.common.observability import get_observability
 
 logger = structlog.get_logger()
 
@@ -21,6 +22,7 @@ class AsyncProducer:
         self.config = config
         self.producer: Optional[AIOKafkaProducer] = None
         self._lock = asyncio.Lock()
+        self.observability = get_observability()
     
     async def start(self):
         """启动生产者"""
@@ -56,32 +58,49 @@ class AsyncProducer:
         if not self.producer:
             await self.start()
         
-        # 构建消息信封
-        envelope = MessageEnvelope(
-            trace_id=trace_id or str(uuid.uuid4()),
-            env=self.config.env.env,
-            source=source or self.config.service.name,
-            payload=payload
-        )
-        
-        # 发送消息
-        try:
-            await self.producer.send(
-                topic=topic,
-                value=envelope.to_dict(),
-                key=key.encode() if key else None
+        attributes = {"kafka.topic": topic}
+        if key:
+            attributes["kafka.key"] = key
+
+        with self.observability.start_span("kafka.produce", attributes=attributes):
+            carrier: Dict[str, str] = {}
+            self.observability.inject_trace_context(carrier)
+            span_ctx = trace.get_current_span().get_span_context()
+            trace_identifier = trace_id or (
+                format(span_ctx.trace_id, "032x") if span_ctx and span_ctx.is_valid else str(uuid.uuid4())
             )
-            
-            logger.debug("Message sent",
-                       topic=topic,
-                       trace_id=envelope.trace_id,
-                       key=key)
-        except Exception as e:
-            logger.error("Failed to send message",
-                       topic=topic,
-                       trace_id=envelope.trace_id,
-                       error=str(e))
-            raise
+
+            envelope = MessageEnvelope(
+                trace_id=trace_identifier,
+                trace_parent=carrier.get("traceparent", ""),
+                trace_state=carrier.get("tracestate", ""),
+                env=self.config.env.env,
+                source=source or self.config.service.name,
+                payload=payload,
+            )
+
+            try:
+                await self.producer.send(
+                    topic=topic,
+                    value=envelope.to_dict(),
+                    key=key.encode() if key else None,
+                )
+                self.observability.record_produce(topic)
+
+                logger.debug(
+                    "Message sent",
+                    topic=topic,
+                    trace_id=envelope.trace_id,
+                    key=key,
+                )
+            except Exception as e:
+                logger.error(
+                    "Failed to send message",
+                    topic=topic,
+                    trace_id=envelope.trace_id,
+                    error=str(e),
+                )
+                raise
     
     async def send_batch(
         self,
@@ -95,23 +114,36 @@ class AsyncProducer:
         
         batch_trace_id = str(uuid.uuid4())
         
-        for msg in messages:
-            envelope = MessageEnvelope(
-                trace_id=f"{batch_trace_id}:{uuid.uuid4()}",
-                env=self.config.env.env,
-                source=source or self.config.service.name,
-                payload=msg
-            )
-            
-            await self.producer.send(
+        with self.observability.start_span("kafka.produce_batch", attributes={"kafka.topic": topic}):
+            for msg in messages:
+                carrier: Dict[str, str] = {}
+                self.observability.inject_trace_context(carrier)
+                span_ctx = trace.get_current_span().get_span_context()
+                message_trace_id = (
+                    format(span_ctx.trace_id, "032x") if span_ctx and span_ctx.is_valid else str(uuid.uuid4())
+                )
+
+                envelope = MessageEnvelope(
+                    trace_id=f"{batch_trace_id}:{message_trace_id}",
+                    trace_parent=carrier.get("traceparent", ""),
+                    trace_state=carrier.get("tracestate", ""),
+                    env=self.config.env.env,
+                    source=source or self.config.service.name,
+                    payload=msg,
+                )
+
+                await self.producer.send(
+                    topic=topic,
+                    value=envelope.to_dict(),
+                )
+                self.observability.record_produce(topic)
+
+            await self.producer.flush()
+            logger.info(
+                f"Batch sent: {len(messages)} messages",
                 topic=topic,
-                value=envelope.to_dict()
+                batch_trace_id=batch_trace_id,
             )
-        
-        await self.producer.flush()
-        logger.info(f"Batch sent: {len(messages)} messages",
-                   topic=topic,
-                   batch_trace_id=batch_trace_id)
 
 
 class SyncProducer:
@@ -127,6 +159,7 @@ class SyncProducer:
             enable_idempotence=True,
             max_in_flight_requests_per_connection=5
         )
+        self.observability = get_observability()
         logger.info("Sync Kafka producer created")
     
     def send_message(
@@ -138,30 +171,41 @@ class SyncProducer:
         trace_id: Optional[str] = None
     ) -> None:
         """发送消息"""
-        envelope = MessageEnvelope(
-            trace_id=trace_id or str(uuid.uuid4()),
-            env=self.config.env.env,
-            source=source or self.config.service.name,
-            payload=payload
-        )
-        
-        try:
-            future = self.producer.send(
-                topic=topic,
-                value=envelope.to_dict(),
-                key=key.encode() if key else None
+        attributes = {"kafka.topic": topic}
+        if key:
+            attributes["kafka.key"] = key
+
+        with self.observability.start_span("kafka.produce_sync", attributes=attributes):
+            carrier: Dict[str, str] = {}
+            self.observability.inject_trace_context(carrier)
+            span_ctx = trace.get_current_span().get_span_context()
+            trace_identifier = trace_id or (
+                format(span_ctx.trace_id, "032x") if span_ctx and span_ctx.is_valid else str(uuid.uuid4())
             )
-            # 等待发送完成
-            future.get(timeout=10)
-            
-            logger.debug("Sync message sent",
-                       topic=topic,
-                       trace_id=envelope.trace_id)
-        except Exception as e:
-            logger.error("Failed to send sync message",
-                       topic=topic,
-                       error=str(e))
-            raise
+
+            envelope = MessageEnvelope(
+                trace_id=trace_identifier,
+                trace_parent=carrier.get("traceparent", ""),
+                trace_state=carrier.get("tracestate", ""),
+                env=self.config.env.env,
+                source=source or self.config.service.name,
+                payload=payload,
+            )
+
+            try:
+                future = self.producer.send(
+                    topic=topic,
+                    value=envelope.to_dict(),
+                    key=key.encode() if key else None,
+                )
+                # 等待发送完成
+                future.get(timeout=10)
+                self.observability.record_produce(topic)
+
+                logger.debug("Sync message sent", topic=topic, trace_id=envelope.trace_id)
+            except Exception as e:
+                logger.error("Failed to send sync message", topic=topic, error=str(e))
+                raise
     
     def close(self):
         """关闭生产者"""

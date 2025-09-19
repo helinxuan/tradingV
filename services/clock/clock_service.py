@@ -15,15 +15,13 @@ import argparse
 import signal
 import sys
 from datetime import datetime, timedelta, timezone
-from typing import Optional, Dict, Any, List, Set
+from typing import Any, Dict, Optional, Set
 from pathlib import Path
 import pytz
 import structlog
 from zoneinfo import ZoneInfo
 from aiohttp import web
-import json
 from dataclasses import dataclass, asdict
-import requests
 
 # 添加项目根目录到 Python 路径
 project_root = Path(__file__).parent.parent.parent
@@ -31,6 +29,15 @@ sys.path.insert(0, str(project_root))
 
 from infrastructure.kafka.producer import AsyncProducer
 from configs.base import TradingConfig, ServiceConfig, EnvConfig
+from services.common.observability import (
+    LoggingSettings,
+    PrometheusSettings,
+    SLOThresholds,
+    TracingSettings,
+    get_observability,
+    setup_observability,
+    shutdown_observability,
+)
 
 logger = structlog.get_logger()
 
@@ -160,6 +167,9 @@ class ClockService:
         # 错误重试
         self.max_retries = 3
         self.retry_delay_seconds = 5
+
+        # Observability hooks
+        self.observability = get_observability()
         
         logger.info("Clock service initialized",
                    timezone=config.market.timezone,
@@ -344,6 +354,8 @@ class ClockService:
         # 计算水印时间
         watermark = minute - timedelta(seconds=self.watermark_delay_seconds)
         self.metrics.current_watermark = watermark
+
+        operation_started = datetime.now(timezone.utc)
         
         # 构建时钟事件
         clock_event = {
@@ -369,11 +381,19 @@ class ClockService:
                 key=f"clock_{minute.strftime('%Y%m%d_%H%M')}",
                 source="clock_service"
             )
-            
+
             self.last_minute_sent = minute
             self.metrics.last_event_time = minute
             self.metrics.total_events_sent += 1
-            
+
+            if self.observability:
+                duration = (
+                    datetime.now(timezone.utc) - operation_started
+                ).total_seconds()
+                self.observability.record_operation_latency(
+                    "clock_event_dispatch", duration
+                )
+
             logger.info("Clock event sent",
                        minute=minute.isoformat(),
                        watermark=watermark.isoformat(),
@@ -625,45 +645,70 @@ async def main():
         "--port",
         type=int,
         default=8001,
-        help="HTTP port for health check and metrics (default: 8001)"
+        help="HTTP port for health check and metrics (default: 8001)",
+    )
+    parser.add_argument(
+        "--metrics-port",
+        type=int,
+        default=9101,
+        help="Prometheus metrics exporter port (default: 9101)",
+    )
+    parser.add_argument(
+        "--otel-endpoint",
+        type=str,
+        default=None,
+        help="OTLP collector endpoint, e.g. http://localhost:4317",
+    )
+    parser.add_argument(
+        "--log-dir",
+        type=str,
+        default=None,
+        help="Optional directory to persist structured logs",
     )
     parser.add_argument(
         "--verbose",
         action="store_true",
         help="Enable verbose logging"
     )
-    
+
     args = parser.parse_args()
-    
-    # 配置日志
+
     log_level = "DEBUG" if args.verbose else "INFO"
-    import logging
-    logging.basicConfig(
-        level=getattr(logging, log_level),
-        format='%(asctime)s [%(levelname)s] %(message)s'
+
+    logging_settings = LoggingSettings(
+        level=log_level,
+        json_output=True,
+        log_dir=Path(args.log_dir) if args.log_dir else None,
     )
-    
-    structlog.configure(
-        processors=[
-            structlog.stdlib.filter_by_level,
-            structlog.stdlib.add_logger_name,
-            structlog.stdlib.add_log_level,
-            structlog.stdlib.PositionalArgumentsFormatter(),
-            structlog.processors.TimeStamper(fmt="iso"),
-            structlog.processors.StackInfoRenderer(),
-            structlog.processors.format_exc_info,
-            structlog.dev.ConsoleRenderer()
-        ],
-        context_class=dict,
-        logger_factory=structlog.stdlib.LoggerFactory(),
-        cache_logger_on_first_use=True,
+
+    prometheus_settings = PrometheusSettings(port=args.metrics_port)
+    tracing_settings = TracingSettings(
+        enabled=True,
+        service_version="1.0.0",
+        exporter_endpoint=args.otel_endpoint,
     )
-    
+    slo_thresholds = SLOThresholds(
+        max_end_to_end_latency_seconds=90,
+        max_consumer_lag=5,
+        min_throughput_per_minute=1,
+    )
+
+    setup_observability(
+        service_name="clock_service",
+        environment=args.env,
+        prometheus=prometheus_settings,
+        tracing=tracing_settings,
+        logging_settings=logging_settings,
+        slo_thresholds=slo_thresholds,
+        extra_labels={"component": "clock"},
+    )
+
     # 加载配置
     config = TradingConfig.load()
     config.env.env = args.env
     config.service.name = "clock_service"
-    
+    config.service.metrics_port = args.metrics_port
+
     # 创建服务
     service = ClockService(config, port=args.port)
     
@@ -687,10 +732,14 @@ async def main():
         logger.info(f"HTTP Port: {args.port}")
         logger.info(f"Health Check: http://localhost:{args.port}/health")
         logger.info(f"Metrics: http://localhost:{args.port}/metrics")
+        logger.info(
+            "Prometheus exporter",
+            endpoint=f"http://localhost:{args.metrics_port}/metrics",
+        )
         logger.info(f"Status: http://localhost:{args.port}/status")
         logger.info("Press Ctrl+C to stop")
         logger.info("=" * 50)
-        
+
         # 等待停止信号
         await shutdown_event.wait()
         
@@ -700,6 +749,7 @@ async def main():
     finally:
         await service.stop()
         logger.info("Clock service shutdown complete")
+        shutdown_observability()
 
 
 if __name__ == "__main__":

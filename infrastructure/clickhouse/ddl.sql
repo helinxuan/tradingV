@@ -219,6 +219,64 @@ SELECT
     now64(3) AS ingest_time
 FROM trading.signals_stg;
 
+-- 订单物化视图
+CREATE MATERIALIZED VIEW IF NOT EXISTS trading.orders_unified_mv TO trading.orders_unified_core AS
+WITH
+    parseDateTime64BestEffortOrNull(JSONExtractString(raw, 'payload.create_time'), 3) AS payload_create_time,
+    parseDateTime64BestEffortOrNull(JSONExtractString(raw, 'payload.update_time'), 3) AS payload_update_time,
+    parseDateTime64BestEffortOrNull(JSONExtractString(raw, 'event_time'), 3) AS envelope_event_time
+SELECT
+    coalesce(JSONExtractString(raw, 'payload.client_oid'), '') AS client_oid,
+    coalesce(JSONExtractString(raw, 'payload.broker_oid'), '') AS broker_oid,
+    coalesce(JSONExtractString(raw, 'payload.symbol'), '') AS symbol,
+    lowerUTF8(coalesce(JSONExtractString(raw, 'payload.side'), '')) AS side,
+    lowerUTF8(coalesce(JSONExtractString(raw, 'payload.order_type'), '')) AS order_type,
+    toUInt32(ifNull(JSONExtractUInt(raw, 'payload.quantity'), 0)) AS quantity,
+    toDecimal32(ifNull(JSONExtractFloat(raw, 'payload.price'), 0.0), 2) AS price,
+    lowerUTF8(coalesce(JSONExtractString(raw, 'payload.status'), 'pending')) AS status,
+    coalesce(JSONExtractString(raw, 'payload.strategy'), 'default') AS strategy,
+    coalesce(JSONExtractString(raw, 'payload.signal_id'), '') AS signal_id,
+    coalesce(payload_create_time, envelope_event_time, now64(3)) AS create_time,
+    coalesce(payload_update_time, payload_create_time, envelope_event_time, now64(3)) AS update_time,
+    coalesce(JSONExtractString(raw, 'env'), '') AS env,
+    coalesce(JSONExtractString(raw, 'trace_id'), '') AS trace_id
+FROM trading.orders_stg
+WHERE
+    coalesce(JSONExtractString(raw, 'payload.client_oid'), '') != ''
+    AND ifNull(JSONExtractBool(raw, 'is_replay'), 0) = 0;
+
+-- 成交物化视图
+CREATE MATERIALIZED VIEW IF NOT EXISTS trading.fills_mv TO trading.fills_core AS
+WITH
+    parseDateTime64BestEffortOrNull(JSONExtractString(raw, 'payload.fill_time'), 3) AS payload_fill_time,
+    parseDateTime64BestEffortOrNull(JSONExtractString(raw, 'event_time'), 3) AS envelope_event_time,
+    coalesce(
+        JSONExtractString(raw, 'payload.fill_id'),
+        concat(
+            'fill_',
+            coalesce(JSONExtractString(raw, 'payload.client_oid'), ''),
+            '_',
+            formatDateTime(coalesce(payload_fill_time, envelope_event_time, now64(3)), '%Y%m%d%H%M%S%f')
+        )
+    ) AS computed_fill_id
+SELECT
+    computed_fill_id AS fill_id,
+    coalesce(JSONExtractString(raw, 'payload.client_oid'), '') AS client_oid,
+    coalesce(JSONExtractString(raw, 'payload.broker_oid'), '') AS broker_oid,
+    coalesce(JSONExtractString(raw, 'payload.symbol'), '') AS symbol,
+    lowerUTF8(coalesce(JSONExtractString(raw, 'payload.side'), '')) AS side,
+    toDecimal32(ifNull(JSONExtractFloat(raw, 'payload.fill_price'), 0.0), 2) AS fill_price,
+    toUInt32(ifNull(JSONExtractUInt(raw, 'payload.fill_quantity'), 0)) AS fill_quantity,
+    toDecimal32(ifNull(JSONExtractFloat(raw, 'payload.commission'), 0.0), 4) AS commission,
+    coalesce(payload_fill_time, envelope_event_time, now64(3)) AS fill_time,
+    coalesce(JSONExtractString(raw, 'payload.strategy'), 'default') AS strategy,
+    coalesce(JSONExtractString(raw, 'env'), '') AS env,
+    coalesce(JSONExtractString(raw, 'trace_id'), '') AS trace_id
+FROM trading.fills_stg
+WHERE
+    coalesce(JSONExtractString(raw, 'payload.client_oid'), '') != ''
+    AND ifNull(JSONExtractBool(raw, 'is_replay'), 0) = 0;
+
 -- ========================================
 -- 4. 聚合表 (Aggregation Tables)
 -- ========================================

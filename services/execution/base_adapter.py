@@ -21,6 +21,7 @@ from configs.base import TradingConfig, MessageEnvelope
 from infrastructure.kafka.consumer import AsyncConsumer
 from infrastructure.kafka.producer import AsyncProducer
 from services.common import ServiceHealthServer
+from monitoring import Observability
 
 logger = structlog.get_logger()
 
@@ -42,13 +43,22 @@ class BaseExecutionAdapter(ABC):
     所有券商适配器都应继承此类并实现抽象方法
     """
     
-    def __init__(self, config: TradingConfig, adapter_name: str, port: int):
+    def __init__(
+        self,
+        config: TradingConfig,
+        adapter_name: str,
+        port: int,
+        *,
+        observability: Optional[Observability] = None,
+    ):
         self.config = config
         self.adapter_name = adapter_name
         self.port = port
-        
+
+        self.observability = observability
+
         # Kafka 客户端
-        self.producer = AsyncProducer(config)
+        self.producer = AsyncProducer(config, observability=observability)
         self.order_consumer: Optional[AsyncConsumer] = None
         self.admin_consumer: Optional[AsyncConsumer] = None
         
@@ -200,7 +210,8 @@ class BaseExecutionAdapter(ABC):
             self.config,
             [order_topic],
             f"{self.adapter_name}_adapter",
-            self._handle_order
+            self._handle_order,
+            observability=self.observability,
         )
         
         await self.order_consumer.start()
@@ -216,6 +227,7 @@ class BaseExecutionAdapter(ABC):
             [admin_topic],
             f"{self.adapter_name}_adapter_admin",
             self._handle_admin,
+            observability=self.observability,
         )
         await self.admin_consumer.start()
     

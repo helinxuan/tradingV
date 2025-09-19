@@ -16,6 +16,7 @@ from configs.base import TradingConfig
 from configs.tiger_config import create_tiger_client_config
 from infrastructure.clickhouse.client import create_client
 from services.execution.base_adapter import BaseExecutionAdapter, OrderState
+from monitoring import Observability, SLOConfig, setup_observability
 
 logger = structlog.get_logger()
 
@@ -31,8 +32,15 @@ class TigerAdapter(BaseExecutionAdapter):
     4. Kill-Switch 管理命令支持
     """
     
-    def __init__(self, config: TradingConfig, port: int = 8005):
-        super().__init__(config, "tiger", port)
+    def __init__(
+        self,
+        config: TradingConfig,
+        port: int = 8005,
+        *,
+        observability: Optional[Observability] = None,
+    ):
+        super().__init__(config, "tiger", port, observability=observability)
+        self.observability = observability
         
         # Tiger API 模式判断
         use_api_override = os.getenv("TRADING_USE_TIGER_API")
@@ -468,38 +476,38 @@ async def main():
         action="store_true",
         help="Enable verbose logging",
     )
+    parser.add_argument(
+        "--metrics-port",
+        type=int,
+        default=None,
+        help="Prometheus metrics port (default: http port + 1000)",
+    )
 
     args = parser.parse_args()
 
-    import logging
-
     log_level = "DEBUG" if args.verbose else "INFO"
-    logging.basicConfig(level=getattr(logging, log_level), format='%(asctime)s [%(levelname)s] %(message)s')
-
-    structlog.configure(
-        processors=[
-            structlog.stdlib.filter_by_level,
-            structlog.stdlib.add_logger_name,
-            structlog.stdlib.add_log_level,
-            structlog.stdlib.PositionalArgumentsFormatter(),
-            structlog.processors.TimeStamper(fmt="iso"),
-            structlog.processors.StackInfoRenderer(),
-            structlog.processors.format_exc_info,
-            structlog.dev.ConsoleRenderer(),
-        ],
-        context_class=dict,
-        logger_factory=structlog.stdlib.LoggerFactory(),
-        cache_logger_on_first_use=True,
-    )
 
     config = TradingConfig.load()
     config.env.env = args.env
     config.service.name = "tiger_adapter"
+    config.service.log_level = log_level
+
+    metrics_port = args.metrics_port or (args.port + 1000)
+    observability = setup_observability(
+        service_name=config.service.name,
+        environment=config.env.env,
+        log_level=log_level,
+        metrics_port=metrics_port,
+        slo_config=SLOConfig(
+            max_end_to_end_latency_seconds=1.5,
+            max_consumer_lag_records=5,
+        ),
+    )
 
     adapter: Optional[TigerAdapter] = None
 
     try:
-        adapter = TigerAdapter(config, port=args.port)
+        adapter = TigerAdapter(config, port=args.port, observability=observability)
         await adapter.start()
 
         logger.info(
@@ -508,6 +516,10 @@ async def main():
             port=args.port,
             health_endpoint=f"http://localhost:{args.port}/health",
         )
+        if observability.metrics_endpoint:
+            logger.info("Prometheus metrics", endpoint=observability.metrics_endpoint)
+        if observability.log_path:
+            logger.info("Structured log file", path=str(observability.log_path))
 
         while True:
             await asyncio.sleep(1)

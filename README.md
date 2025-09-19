@@ -58,6 +58,21 @@ python scripts/start_services.py --action stop
 Get-Content .\logs\clock_*.log -Wait
 ```
 
+### 监控与可观测性
+
+```bash
+# 启动 Prometheus + Grafana 监控栈
+docker compose -f infrastructure/monitoring/docker-compose.yml up -d
+```
+
+- **Prometheus**: http://localhost:9090
+- **Grafana**: http://localhost:3000 （默认账号 `admin/admin`）
+- **默认监控端口**: 各服务的 HTTP 端口 + 1000，例如 clock → `9001`、mock → `9002`、qlib → `9003`、decision → `9004`、tiger → `9005`
+- **结构化日志**: 所有服务日志汇总到 `logs/centralized.log`，字段包含 `trace_id`/`span_id`/`service`
+- **OTel Trace**: Kafka 生产/消费全链路自动注入 trace，上述日志与 Prometheus 指标均带有 `trace_id`
+
+> 若在 Linux 环境中无法访问 `host.docker.internal`，请将 `infrastructure/monitoring/prometheus.yml` 中的目标地址替换为宿主机实际 IP。
+
 ## 📊 系统架构
 
 ```
@@ -276,7 +291,7 @@ python research/offline/train_and_export.py
 - [x] 实盘风控系统 - **完成**
 
 #### 阶段五：监控与优化
-- [ ] Prometheus 监控指标
+- [x] Prometheus 监控指标
 - [ ] 性能优化
 - [ ] 自动化测试套件
 

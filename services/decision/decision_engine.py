@@ -14,6 +14,7 @@ from infrastructure.clickhouse.client import create_client
 from infrastructure.kafka.consumer import AsyncConsumer
 from infrastructure.kafka.producer import AsyncProducer
 from services.common import ServiceHealthServer
+from monitoring import Observability, SLOConfig, setup_observability
 
 logger = structlog.get_logger()
 
@@ -227,11 +228,19 @@ class RiskCheckResult:
 class DecisionEngine:
     """风控决策引擎"""
 
-    def __init__(self, config: TradingConfig, port: int = 8004):
+    def __init__(
+        self,
+        config: TradingConfig,
+        port: int = 8004,
+        *,
+        observability: Optional[Observability] = None,
+    ):
         self.config = config
         self.port = port
 
-        self.producer = AsyncProducer(config)
+        self.observability = observability
+
+        self.producer = AsyncProducer(config, observability=observability)
         self.signal_consumer: Optional[AsyncConsumer] = None
         self.fill_consumer: Optional[AsyncConsumer] = None
         self.admin_consumer: Optional[AsyncConsumer] = None
@@ -378,6 +387,7 @@ class DecisionEngine:
             self.signal_topics,
             "decision_engine",
             self._handle_signal,
+            observability=self.observability,
         )
         await self.signal_consumer.start()
 
@@ -392,6 +402,7 @@ class DecisionEngine:
             [fill_topic],
             "decision_engine_fills",
             self._handle_fill_event,
+            observability=self.observability,
         )
         await self.fill_consumer.start()
 
@@ -406,6 +417,7 @@ class DecisionEngine:
             [admin_topic],
             "decision_engine_admin",
             self._handle_admin,
+            observability=self.observability,
         )
         await self.admin_consumer.start()
 
@@ -978,38 +990,38 @@ async def main():
         action="store_true",
         help="Enable verbose logging",
     )
+    parser.add_argument(
+        "--metrics-port",
+        type=int,
+        default=None,
+        help="Prometheus metrics port (default: http port + 1000)",
+    )
 
     args = parser.parse_args()
 
-    import logging
-
     log_level = "DEBUG" if args.verbose else "INFO"
-    logging.basicConfig(level=getattr(logging, log_level), format='%(asctime)s [%(levelname)s] %(message)s')
-
-    structlog.configure(
-        processors=[
-            structlog.stdlib.filter_by_level,
-            structlog.stdlib.add_logger_name,
-            structlog.stdlib.add_log_level,
-            structlog.stdlib.PositionalArgumentsFormatter(),
-            structlog.processors.TimeStamper(fmt="iso"),
-            structlog.processors.StackInfoRenderer(),
-            structlog.processors.format_exc_info,
-            structlog.dev.ConsoleRenderer(),
-        ],
-        context_class=dict,
-        logger_factory=structlog.stdlib.LoggerFactory(),
-        cache_logger_on_first_use=True,
-    )
 
     config = TradingConfig.load()
     config.env.env = args.env
     config.service.name = "decision_engine"
+    config.service.log_level = log_level
+
+    metrics_port = args.metrics_port or (args.port + 1000)
+    observability = setup_observability(
+        service_name=config.service.name,
+        environment=config.env.env,
+        log_level=log_level,
+        metrics_port=metrics_port,
+        slo_config=SLOConfig(
+            max_end_to_end_latency_seconds=1.5,
+            max_consumer_lag_records=5,
+        ),
+    )
 
     engine: Optional[DecisionEngine] = None
 
     try:
-        engine = DecisionEngine(config, port=args.port)
+        engine = DecisionEngine(config, port=args.port, observability=observability)
         await engine.start()
 
         logger.info(
@@ -1018,6 +1030,10 @@ async def main():
             port=args.port,
             health_endpoint=f"http://localhost:{args.port}/health",
         )
+        if observability.metrics_endpoint:
+            logger.info("Prometheus metrics", endpoint=observability.metrics_endpoint)
+        if observability.log_path:
+            logger.info("Structured log file", path=str(observability.log_path))
 
         while True:
             await asyncio.sleep(1)

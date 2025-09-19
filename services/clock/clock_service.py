@@ -31,6 +31,7 @@ sys.path.insert(0, str(project_root))
 
 from infrastructure.kafka.producer import AsyncProducer
 from configs.base import TradingConfig, ServiceConfig, EnvConfig
+from monitoring import Observability, SLOConfig, setup_observability
 
 logger = structlog.get_logger()
 
@@ -128,7 +129,13 @@ class ClockService:
     5. 健康检查和监控
     """
     
-    def __init__(self, config: TradingConfig, port: int = 8001):
+    def __init__(
+        self,
+        config: TradingConfig,
+        port: int = 8001,
+        *,
+        observability: Optional[Observability] = None,
+    ):
         self.config = config
         self.port = port
         self.producer: Optional[AsyncProducer] = None
@@ -153,13 +160,15 @@ class ClockService:
         # 指标
         self.metrics = ClockMetrics()
         self.start_time = datetime.now(timezone.utc)
-        
+
         # 订阅者管理
         self.subscribers: Set[str] = set()
-        
+
         # 错误重试
         self.max_retries = 3
         self.retry_delay_seconds = 5
+
+        self.observability = observability
         
         logger.info("Clock service initialized",
                    timezone=config.market.timezone,
@@ -171,7 +180,7 @@ class ClockService:
         """启动时钟服务"""
         try:
             # 初始化 Kafka 生产者
-            self.producer = AsyncProducer(self.config)
+            self.producer = AsyncProducer(self.config, observability=self.observability)
             await self.producer.start()
             
             # 启动 Web 服务器（健康检查和监控）
@@ -632,40 +641,37 @@ async def main():
         action="store_true",
         help="Enable verbose logging"
     )
-    
+    parser.add_argument(
+        "--metrics-port",
+        type=int,
+        default=None,
+        help="Prometheus metrics port (default: http port + 1000)"
+    )
+
     args = parser.parse_args()
-    
-    # 配置日志
+
     log_level = "DEBUG" if args.verbose else "INFO"
-    import logging
-    logging.basicConfig(
-        level=getattr(logging, log_level),
-        format='%(asctime)s [%(levelname)s] %(message)s'
-    )
-    
-    structlog.configure(
-        processors=[
-            structlog.stdlib.filter_by_level,
-            structlog.stdlib.add_logger_name,
-            structlog.stdlib.add_log_level,
-            structlog.stdlib.PositionalArgumentsFormatter(),
-            structlog.processors.TimeStamper(fmt="iso"),
-            structlog.processors.StackInfoRenderer(),
-            structlog.processors.format_exc_info,
-            structlog.dev.ConsoleRenderer()
-        ],
-        context_class=dict,
-        logger_factory=structlog.stdlib.LoggerFactory(),
-        cache_logger_on_first_use=True,
-    )
-    
+
     # 加载配置
     config = TradingConfig.load()
     config.env.env = args.env
     config.service.name = "clock_service"
-    
+    config.service.log_level = log_level
+
+    metrics_port = args.metrics_port or (args.port + 1000)
+    observability = setup_observability(
+        service_name=config.service.name,
+        environment=config.env.env,
+        log_level=log_level,
+        metrics_port=metrics_port,
+        slo_config=SLOConfig(
+            max_end_to_end_latency_seconds=5.0,
+            max_consumer_lag_records=2,
+        ),
+    )
+
     # 创建服务
-    service = ClockService(config, port=args.port)
+    service = ClockService(config, port=args.port, observability=observability)
     
     # 信号处理
     shutdown_event = asyncio.Event()
@@ -686,8 +692,11 @@ async def main():
         logger.info(f"Environment: {args.env}")
         logger.info(f"HTTP Port: {args.port}")
         logger.info(f"Health Check: http://localhost:{args.port}/health")
-        logger.info(f"Metrics: http://localhost:{args.port}/metrics")
+        if observability.metrics_endpoint:
+            logger.info("Prometheus metrics", endpoint=observability.metrics_endpoint)
         logger.info(f"Status: http://localhost:{args.port}/status")
+        if observability.log_path:
+            logger.info("Structured log file", path=str(observability.log_path))
         logger.info("Press Ctrl+C to stop")
         logger.info("=" * 50)
         

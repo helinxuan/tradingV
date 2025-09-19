@@ -59,9 +59,9 @@
 └────────────────────────────────────────────────────────────┘
 
 ┌──────────────── 监控/可观测性/运维 ─────────────────────────┐
-│ （预留）Prometheus+Grafana：端到端延迟/吞吐/consumer_lag   │
-│ （预留）OTel Traces (trace_id贯穿)                        │
-│ （预留）结构化日志集中/SLO&告警阈值                        │
+│ ✅ Prometheus+Grafana：端到端延迟/吞吐/consumer_lag         │
+│ ✅ OTel Traces (trace_id贯穿)                                │
+│ ✅ 结构化日志集中/SLO&告警阈值                               │
 └────────────────────────────────────────────────────────────┘
 ```
 
@@ -90,7 +90,7 @@
 | **Tiger API 数据采集** | ❌ 无权限 | **解决方案**: Mock Data Generator 已实现 |
 | **Qlib Offline** | ⚠️ 部分 | 框架已有，训练流程基本完成 |
 | **Qlib Online (在线推理)** | ⚠️ 框架 | 单模型Alpha158，多模型融合待实现 |
-| **监控系统** | ⚠️ 基本可用 | 终端面板已实现，指标与告警待完善 |
+| **监控系统** | ✅ 完成 | Prometheus/Grafana + OTel Trace + 结构化日志集中 |
 
 ### ❌ 待开发组件 (5%)
 
@@ -175,7 +175,7 @@ Signals → Decision Engine → Orders → Tiger Adapter（模拟）→ Fills
 • 调试Decision Engine风控逻辑
 • 调试Tiger Adapter券商集成
 • 实现Qlib Online多模型融合
-• 监控系统完善
+• 监控系统完善（已完成：Prometheus/Grafana + OTel Trace + 结构化日志）
 ```
 
 ## 🎉 总结

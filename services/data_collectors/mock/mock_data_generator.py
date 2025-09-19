@@ -27,23 +27,7 @@ from configs.base import EnvConfig
 from infrastructure.kafka.producer import AsyncProducer
 from services.common import ServiceHealthServer
 import structlog
-
-# 配置日志
-structlog.configure(
-    processors=[
-        structlog.stdlib.filter_by_level,
-        structlog.stdlib.add_logger_name,
-        structlog.stdlib.add_log_level,
-        structlog.stdlib.PositionalArgumentsFormatter(),
-        structlog.processors.TimeStamper(fmt="iso"),
-        structlog.processors.StackInfoRenderer(),
-        structlog.processors.format_exc_info,
-        structlog.dev.ConsoleRenderer()
-    ],
-    context_class=dict,
-    logger_factory=structlog.stdlib.LoggerFactory(),
-    cache_logger_on_first_use=True,
-)
+from monitoring import Observability, SLOConfig, setup_observability
 
 logger = structlog.get_logger()
 
@@ -59,7 +43,13 @@ class MockDataGenerator:
     4. 与Clock Service同步
     """
     
-    def __init__(self, env: str = "dev", port: int = 8002):
+    def __init__(
+        self,
+        env: str = "dev",
+        port: int = 8002,
+        *,
+        observability: Optional[Observability] = None,
+    ):
         print("开始初始化MockDataGenerator...")
         self.env = env
         self.port = port
@@ -114,6 +104,7 @@ class MockDataGenerator:
         self.last_publish_time: Optional[datetime] = None
         self.last_error: Optional[str] = None
         self.health_server = ServiceHealthServer(self.port, self._health_status)
+        self.observability = observability
     
     async def initialize(self):
         """初始化组件"""
@@ -121,7 +112,7 @@ class MockDataGenerator:
             self.last_error = None
             logger.info("开始初始化Kafka生产者...")
             # 初始化Kafka生产者
-            self.kafka_producer = AsyncProducer(self.trading_config)
+            self.kafka_producer = AsyncProducer(self.trading_config, observability=self.observability)
             await self.kafka_producer.start()
             logger.info("Kafka生产者初始化成功")
             
@@ -490,35 +481,34 @@ async def main():
         action="store_true",
         help="Enable verbose logging",
     )
+    parser.add_argument(
+        "--metrics-port",
+        type=int,
+        default=None,
+        help="Prometheus metrics port (default: http port + 1000)",
+    )
 
     args = parser.parse_args()
 
-    import logging
-
     log_level = "DEBUG" if args.verbose else "INFO"
-    logging.basicConfig(level=getattr(logging, log_level), format='%(asctime)s [%(levelname)s] %(message)s')
 
-    structlog.configure(
-        processors=[
-            structlog.stdlib.filter_by_level,
-            structlog.stdlib.add_logger_name,
-            structlog.stdlib.add_log_level,
-            structlog.stdlib.PositionalArgumentsFormatter(),
-            structlog.processors.TimeStamper(fmt="iso"),
-            structlog.processors.StackInfoRenderer(),
-            structlog.processors.format_exc_info,
-            structlog.dev.ConsoleRenderer(),
-        ],
-        context_class=dict,
-        logger_factory=structlog.stdlib.LoggerFactory(),
-        cache_logger_on_first_use=True,
+    metrics_port = args.metrics_port or (args.port + 1000)
+    observability = setup_observability(
+        service_name="mock_data_generator",
+        environment=args.env,
+        log_level=log_level,
+        metrics_port=metrics_port,
+        slo_config=SLOConfig(
+            max_end_to_end_latency_seconds=2.0,
+            max_consumer_lag_records=5,
+        ),
     )
 
     generator: Optional[MockDataGenerator] = None
 
     try:
         logger.info("创建Mock Data Generator", env=args.env, port=args.port)
-        generator = MockDataGenerator(env=args.env, port=args.port)
+        generator = MockDataGenerator(env=args.env, port=args.port, observability=observability)
 
         await generator.initialize()
         await generator.health_server.start()
@@ -530,6 +520,10 @@ async def main():
             topic=generator.market_topic,
             health_endpoint=f"http://localhost:{args.port}/health",
         )
+        if observability.metrics_endpoint:
+            logger.info("Prometheus metrics", endpoint=observability.metrics_endpoint)
+        if observability.log_path:
+            logger.info("Structured log file", path=str(observability.log_path))
 
         await generator.run_continuous()
 

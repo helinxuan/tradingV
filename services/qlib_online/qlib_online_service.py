@@ -32,6 +32,7 @@ from infrastructure.kafka.consumer import AsyncConsumer
 from infrastructure.kafka.producer import AsyncProducer
 from configs.base import TradingConfig, MessageEnvelope
 from services.common import ServiceHealthServer
+from monitoring import Observability, SLOConfig, setup_observability
 
 logger = structlog.get_logger()
 
@@ -46,14 +47,21 @@ class QlibOnlineService:
     3. 实时推理和信号生成
     """
     
-    def __init__(self, config: TradingConfig, port: int = 8003):
+    def __init__(
+        self,
+        config: TradingConfig,
+        port: int = 8003,
+        *,
+        observability: Optional[Observability] = None,
+    ):
         self.config = config
         self.port = port
         self.strategy_name = os.getenv("TRADING_STRATEGY", "momentum")
         self.max_position_single = config.risk.max_position_single
 
         # Kafka 客户端
-        self.producer = AsyncProducer(config)
+        self.observability = observability
+        self.producer = AsyncProducer(config, observability=observability)
         self.clock_consumer: Optional[AsyncConsumer] = None
         self.market_consumer: Optional[AsyncConsumer] = None
 
@@ -214,7 +222,8 @@ class QlibOnlineService:
             self.config,
             [clock_topic],
             "qlib_alpha158_service",
-            self._handle_clock_event
+            self._handle_clock_event,
+            observability=self.observability,
         )
         await self.clock_consumer.start()
         logger.info("Clock消费者启动成功")
@@ -490,35 +499,35 @@ async def main():
         action="store_true",
         help="Enable verbose logging",
     )
+    parser.add_argument(
+        "--metrics-port",
+        type=int,
+        default=None,
+        help="Prometheus metrics port (default: http port + 1000)",
+    )
 
     args = parser.parse_args()
 
-    import logging
-
     log_level = "DEBUG" if args.verbose else "INFO"
-    logging.basicConfig(level=getattr(logging, log_level), format='%(asctime)s [%(levelname)s] %(message)s')
-
-    structlog.configure(
-        processors=[
-            structlog.stdlib.filter_by_level,
-            structlog.stdlib.add_logger_name,
-            structlog.stdlib.add_log_level,
-            structlog.stdlib.PositionalArgumentsFormatter(),
-            structlog.processors.TimeStamper(fmt="iso"),
-            structlog.processors.StackInfoRenderer(),
-            structlog.processors.format_exc_info,
-            structlog.dev.ConsoleRenderer(),
-        ],
-        context_class=dict,
-        logger_factory=structlog.stdlib.LoggerFactory(),
-        cache_logger_on_first_use=True,
-    )
 
     config = TradingConfig.load()
     config.env.env = args.env
     config.service.name = "qlib_alpha158_service"
+    config.service.log_level = log_level
 
-    service = QlibOnlineService(config, port=args.port)
+    metrics_port = args.metrics_port or (args.port + 1000)
+    observability = setup_observability(
+        service_name=config.service.name,
+        environment=config.env.env,
+        log_level=log_level,
+        metrics_port=metrics_port,
+        slo_config=SLOConfig(
+            max_end_to_end_latency_seconds=1.0,
+            max_consumer_lag_records=3,
+        ),
+    )
+
+    service = QlibOnlineService(config, port=args.port, observability=observability)
 
     try:
         await service.start()
@@ -529,6 +538,10 @@ async def main():
             port=args.port,
             health_endpoint=f"http://localhost:{args.port}/health",
         )
+        if observability.metrics_endpoint:
+            logger.info("Prometheus metrics", endpoint=observability.metrics_endpoint)
+        if observability.log_path:
+            logger.info("Structured log file", path=str(observability.log_path))
 
         while True:
             await asyncio.sleep(1)

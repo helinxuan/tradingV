@@ -311,6 +311,7 @@ class QlibOnlineService:
                         "signal_strength": strength,
                         "target_position": target_position,
                         "score": float(score),
+                        "model_name": self.model_meta.get("model_name", "alpha158") if self.model_meta else "alpha158",
                         "model_version": self.model_meta.get("training_time", "unknown") if self.model_meta else "unknown",
                         "feature_count": features.shape[1],
                         "features": feature_snapshot,

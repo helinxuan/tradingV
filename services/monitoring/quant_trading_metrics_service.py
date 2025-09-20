@@ -264,7 +264,7 @@ class QuantTradingMetricsService:
         self.position_sizes = Gauge(
             'quant_position_sizes',
             'Current position sizes',
-            ['env', 'strategy', 'symbol']
+            ['env', 'strategy', 'symbol', 'side']
         )
         
         # === 系统健康指标 ===

@@ -202,7 +202,7 @@ class DecisionEngine:
         self.risk_metrics = RiskMetrics()
         self.daily_order_count = 0
         self.minute_order_count = 0
-        self.last_minute_reset = datetime.utcnow()
+        self.last_minute_reset = datetime.now(timezone.utc)
         self.current_day = self.last_minute_reset.date()
         self._peak_equity = self.total_capital
         
@@ -297,7 +297,7 @@ class DecisionEngine:
             logger.warning("Failed to load positions", error=str(exc))
             return
 
-        now = datetime.utcnow()
+        now = datetime.now(timezone.utc)
         for row in results:
             symbol = row[0]
             position = Position(
@@ -500,7 +500,7 @@ class DecisionEngine:
         return RiskCheckResult(True, "passed", {"projected_notional": projected_symbol_value})
 
     def _check_order_frequency(self) -> Optional[str]:
-        now = datetime.utcnow()
+        now = datetime.now(timezone.utc)
         if (now - self.last_minute_reset).total_seconds() >= 60:
             self.minute_order_count = 0
             self.last_minute_reset = now
@@ -518,7 +518,7 @@ class DecisionEngine:
         return None
 
     def _increment_order_counters(self):
-        now = datetime.utcnow()
+        now = datetime.now(timezone.utc)
         if (now - self.last_minute_reset).total_seconds() >= 60:
             self.minute_order_count = 0
             self.last_minute_reset = now
@@ -531,7 +531,7 @@ class DecisionEngine:
         self.daily_order_count += 1
 
     def _create_order_payload(self, intent: OrderIntent) -> Dict[str, Any]:
-        now = datetime.utcnow()
+        now = datetime.now(timezone.utc)
         client_oid = self._generate_order_id()
         quantity = abs(intent.order_quantity)
         order = {
@@ -597,10 +597,10 @@ class DecisionEngine:
 
     def _generate_order_id(self) -> str:
         self.order_sequence += 1
-        return f"ORD_{datetime.utcnow().strftime('%Y%m%d')}_{self.order_sequence:06d}"
+        return f"ORD_{datetime.now(timezone.utc).strftime('%Y%m%d')}_{self.order_sequence:06d}"
 
     def _get_current_price(self, symbol: str) -> float:
-        now = datetime.utcnow()
+        now = datetime.now(timezone.utc)
         cached = self.price_cache.get(symbol)
         if cached and (now - cached[1]).total_seconds() < 60:
             return cached[0]
@@ -708,7 +708,7 @@ class DecisionEngine:
             "reason": "stop_loss",
             "strategy": "risk_guard",
             "target_position": 0.0,
-            "create_time": datetime.utcnow().isoformat(),
+            "create_time": datetime.now(timezone.utc).isoformat(),
         }
 
         await self._send_order(stop_order)
@@ -721,7 +721,7 @@ class DecisionEngine:
         )
 
     async def _check_anomalies(self):
-        now = datetime.utcnow()
+        now = datetime.now(timezone.utc)
         for oid, order in list(self.pending_orders.items()):
             try:
                 order_time = datetime.fromisoformat(order.get("create_time", now.isoformat()))
@@ -888,9 +888,9 @@ class DecisionEngine:
                     "strategy": "admin_flatten",
                     "signal_id": f"admin_flatten_{actor}",
                     "signal_strength": 0.0,
-                    "signal_timestamp": datetime.utcnow().isoformat(),
+                    "signal_timestamp": datetime.now(timezone.utc).isoformat(),
                     "status": "pending",
-                    "create_time": datetime.utcnow().isoformat(),
+                    "create_time": datetime.now(timezone.utc).isoformat(),
                     "admin_action": "flatten_all_positions",
                     "admin_actor": actor,
                     "admin_reason": reason,

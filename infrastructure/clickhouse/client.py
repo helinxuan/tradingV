@@ -28,6 +28,7 @@ class ClickHouseClient:
                  database: str = "default",
                  username: str = "default",
                  password: str = "",
+                 driver: str = "connect",
                  **kwargs):
         """
         初始化ClickHouse客户端
@@ -46,6 +47,7 @@ class ClickHouseClient:
         self.database = database
         self.username = username
         self.password = password
+        self.driver = driver
         self.kwargs = kwargs
         
         # 客户端实例

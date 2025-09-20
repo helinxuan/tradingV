@@ -917,9 +917,26 @@ class QuantTradingMetricsService:
                         metric_type='avg_signal_strength'
                     ).set(stats.avg_signal_strength)
                 
-                # 更新活跃符号数量
-                active_symbols_count = len([s for s, activity in self.symbol_activity.items() 
-                                          if activity['signals'] > 0])
+                # 更新活跃符号数量 - 从所有活动中统计唯一标的
+                active_symbols = set()
+                
+                # 从信号中统计
+                for symbol in self.symbol_activity.keys():
+                    if self.symbol_activity[symbol]['signals'] > 0:
+                        active_symbols.add(symbol)
+                
+                # 从策略指标中统计（包含订单和成交的标的）
+                for strategy_data in self.strategy_metrics.values():
+                    for symbol in getattr(strategy_data, 'symbols', []):
+                        active_symbols.add(symbol)
+                
+                # 如果没有从内存中获取到，尝试从当前活跃的标的集合中统计
+                if not active_symbols:
+                    # 统计最近有活动的标的
+                    active_symbols = set(self.symbol_activity.keys())
+                
+                active_symbols_count = len(active_symbols) if active_symbols else len(self.symbol_activity)
+                
                 self.symbols_active.labels(
                     env=self.env,
                     strategy='all'

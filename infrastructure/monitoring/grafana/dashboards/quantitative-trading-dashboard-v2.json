@@ -1,56 +1,71 @@
 {
-  "id": null,
-  "uid": "quantitative-trading-v2",
-  "title": "🚀 量化交易系统综合监控 v2.0",
-  "timezone": "Asia/Shanghai",
-  "schemaVersion": 39,
-  "version": 2,
-  "refresh": "30s",
-  "editable": true,
-  "templating": {
+  "annotations": {
     "list": [
       {
-        "name": "env",
-        "type": "query",
-        "datasource": "Prometheus",
-        "refresh": 1,
-        "query": "label_values(quant_signals_total, env)",
-        "multi": false,
-        "includeAll": false,
-        "current": {
-          "selected": false,
-          "text": "dev",
-          "value": "dev"
-        }
-      },
-      {
-        "name": "strategy",
-        "type": "query",
-        "datasource": "Prometheus",
-        "refresh": 1,
-        "query": "label_values(quant_signals_total{env=\"$env\"}, strategy)",
-        "multi": true,
-        "includeAll": true,
-        "allValue": ".*",
-        "current": {
-          "selected": false,
-          "text": "All",
-          "value": ".*"
-        }
+        "builtIn": 1,
+        "datasource": {
+          "type": "grafana",
+          "uid": "-- Grafana --"
+        },
+        "enable": true,
+        "hide": true,
+        "iconColor": "rgba(0, 211, 255, 1)",
+        "name": "Annotations & Alerts",
+        "type": "dashboard"
       }
     ]
   },
+  "editable": true,
+  "fiscalYearStartMonth": 0,
+  "graphTooltip": 0,
+  "links": [],
   "panels": [
     {
-      "id": 1,
-      "title": "💰 实时账户状态",
-      "type": "stat",
-      "gridPos": {
-        "x": 0,
-        "y": 0,
-        "w": 24,
-        "h": 4
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "decimals": 2,
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "unit": "short"
+        },
+        "overrides": []
       },
+      "gridPos": {
+        "h": 9,
+        "w": 11,
+        "x": 0,
+        "y": 0
+      },
+      "id": 1,
+      "options": {
+        "colorMode": "value",
+        "graphMode": "area",
+        "justifyMode": "auto",
+        "orientation": "horizontal",
+        "percentChangeColorMode": "standard",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "showPercentChange": false,
+        "textMode": "value_and_name",
+        "wideLayout": true
+      },
+      "pluginVersion": "11.2.0",
       "targets": [
         {
           "expr": "quant_account_state{env=\"$env\", metric=\"cash_balance\"}",
@@ -73,45 +88,53 @@
           "refId": "D"
         }
       ],
+      "title": "💰 实时账户状态",
+      "type": "stat"
+    },
+    {
       "fieldConfig": {
         "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
           "mappings": [],
           "thresholds": {
+            "mode": "absolute",
             "steps": [
               {
                 "color": "green",
                 "value": null
               }
             ]
-          },
-          "color": {
-            "mode": "palette-classic"
-          },
-          "unit": "short",
-          "decimals": 2
-        }
-      },
-      "options": {
-        "reduceOptions": {
-          "values": false,
-          "calcs": ["lastNotNull"],
-          "fields": ""
+          }
         },
-        "orientation": "horizontal",
-        "textMode": "value_and_name",
-        "colorMode": "value"
-      }
-    },
-    {
-      "id": 2,
-      "title": "🎯 核心业务流量",
-      "type": "stat",
-      "gridPos": {
-        "x": 0,
-        "y": 4,
-        "w": 24,
-        "h": 6
+        "overrides": []
       },
+      "gridPos": {
+        "h": 9,
+        "w": 13,
+        "x": 11,
+        "y": 0
+      },
+      "id": 2,
+      "options": {
+        "colorMode": "value",
+        "graphMode": "area",
+        "justifyMode": "auto",
+        "orientation": "horizontal",
+        "percentChangeColorMode": "standard",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "showPercentChange": false,
+        "textMode": "value_and_name",
+        "wideLayout": true
+      },
+      "pluginVersion": "11.2.0",
       "targets": [
         {
           "expr": "sum(increase(quant_signals_total{env=\"$env\"}[1h]))",
@@ -134,63 +157,29 @@
           "refId": "D"
         },
         {
-          "expr": "count(quant_symbols_active{env=\"$env\"})",
+          "expr": "quant_symbols_active{env=\"$env\"}",
           "legendFormat": "📈 活跃标的",
           "refId": "E"
         }
       ],
-      "fieldConfig": {
-        "defaults": {
-          "mappings": [],
-          "thresholds": {
-            "steps": [
-              {
-                "color": "green",
-                "value": null
-              }
-            ]
-          },
-          "color": {
-            "mode": "palette-classic"
-          }
-        }
-      },
-      "options": {
-        "reduceOptions": {
-          "values": false,
-          "calcs": ["lastNotNull"],
-          "fields": ""
-        },
-        "orientation": "horizontal",
-        "textMode": "value_and_name",
-        "colorMode": "value"
-      }
+      "title": "🎯 核心业务流量",
+      "type": "stat"
     },
     {
-      "id": 3,
-      "title": "🚀 系统健康状态",
-      "type": "gauge",
-      "gridPos": {
-        "x": 0,
-        "y": 10,
-        "w": 8,
-        "h": 8
-      },
-      "targets": [
-        {
-          "expr": "(sum(quant_service_health{env=\"$env\"}) / count(quant_service_health{env=\"$env\"})) * 100",
-          "legendFormat": "服务健康率",
-          "refId": "A"
-        }
-      ],
       "fieldConfig": {
         "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
           "mappings": [],
+          "max": 100,
+          "min": 0,
           "thresholds": {
+            "mode": "absolute",
             "steps": [
               {
                 "color": "red",
-                "value": 0
+                "value": null
               },
               {
                 "color": "yellow",
@@ -202,50 +191,60 @@
               }
             ]
           },
-          "color": {
-            "mode": "thresholds"
-          },
-          "min": 0,
-          "max": 100,
           "unit": "percent"
-        }
-      },
-      "options": {
-        "reduceOptions": {
-          "values": false,
-          "calcs": ["lastNotNull"],
-          "fields": ""
         },
-        "orientation": "auto",
-        "textMode": "auto",
-        "colorMode": "value"
-      }
-    },
-    {
-      "id": 4,
-      "title": "🎯 策略转换效率",
-      "type": "gauge",
-      "gridPos": {
-        "x": 8,
-        "y": 10,
-        "w": 8,
-        "h": 8
+        "overrides": []
       },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 0,
+        "y": 9
+      },
+      "id": 3,
+      "options": {
+        "colorMode": "value",
+        "minVizHeight": 75,
+        "minVizWidth": 75,
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "showThresholdLabels": false,
+        "showThresholdMarkers": true,
+        "sizing": "auto",
+        "textMode": "auto"
+      },
+      "pluginVersion": "11.2.0",
       "targets": [
         {
-          "expr": "avg(quant_conversion_rates{env=\"$env\", conversion_type=~\"signal_to_order.*\"})",
-          "legendFormat": "信号→订单",
+          "expr": "(sum(quant_service_health{env=\"$env\"}) / count(quant_service_health{env=\"$env\"})) * 100",
+          "legendFormat": "服务健康率",
           "refId": "A"
         }
       ],
+      "title": "🚀 系统健康状态",
+      "type": "gauge"
+    },
+    {
       "fieldConfig": {
         "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
           "mappings": [],
+          "max": 100,
+          "min": 0,
           "thresholds": {
+            "mode": "absolute",
             "steps": [
               {
                 "color": "red",
-                "value": 0
+                "value": null
               },
               {
                 "color": "yellow",
@@ -257,50 +256,60 @@
               }
             ]
           },
-          "color": {
-            "mode": "thresholds"
-          },
-          "min": 0,
-          "max": 100,
           "unit": "percent"
-        }
-      },
-      "options": {
-        "reduceOptions": {
-          "values": false,
-          "calcs": ["lastNotNull"],
-          "fields": ""
         },
-        "orientation": "auto",
-        "textMode": "auto",
-        "colorMode": "value"
-      }
-    },
-    {
-      "id": 5,
-      "title": "💹 执行转换效率",
-      "type": "gauge",
-      "gridPos": {
-        "x": 16,
-        "y": 10,
-        "w": 8,
-        "h": 8
+        "overrides": []
       },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 8,
+        "y": 9
+      },
+      "id": 4,
+      "options": {
+        "colorMode": "value",
+        "minVizHeight": 75,
+        "minVizWidth": 75,
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "showThresholdLabels": false,
+        "showThresholdMarkers": true,
+        "sizing": "auto",
+        "textMode": "auto"
+      },
+      "pluginVersion": "11.2.0",
       "targets": [
         {
-          "expr": "avg(quant_conversion_rates{env=\"$env\", conversion_type=~\"order_to_fill.*\"})",
-          "legendFormat": "订单→成交",
+          "expr": "avg(quant_conversion_rates{env=\"$env\", conversion_type=~\"signal_to_order.*\"})",
+          "legendFormat": "信号→订单",
           "refId": "A"
         }
       ],
+      "title": "🎯 策略转换效率",
+      "type": "gauge"
+    },
+    {
       "fieldConfig": {
         "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
           "mappings": [],
+          "max": 100,
+          "min": 0,
           "thresholds": {
+            "mode": "absolute",
             "steps": [
               {
                 "color": "red",
-                "value": 0
+                "value": null
               },
               {
                 "color": "yellow",
@@ -312,34 +321,116 @@
               }
             ]
           },
-          "color": {
-            "mode": "thresholds"
-          },
-          "min": 0,
-          "max": 100,
           "unit": "percent"
-        }
-      },
-      "options": {
-        "reduceOptions": {
-          "values": false,
-          "calcs": ["lastNotNull"],
-          "fields": ""
         },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 16,
+        "y": 9
+      },
+      "id": 5,
+      "options": {
+        "colorMode": "value",
+        "minVizHeight": 75,
+        "minVizWidth": 75,
         "orientation": "auto",
-        "textMode": "auto",
-        "colorMode": "value"
-      }
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "showThresholdLabels": false,
+        "showThresholdMarkers": true,
+        "sizing": "auto",
+        "textMode": "auto"
+      },
+      "pluginVersion": "11.2.0",
+      "targets": [
+        {
+          "expr": "avg(quant_conversion_rates{env=\"$env\", conversion_type=~\"order_to_fill.*\"})",
+          "legendFormat": "订单→成交",
+          "refId": "A"
+        }
+      ],
+      "title": "💹 执行转换效率",
+      "type": "gauge"
     },
     {
-      "id": 6,
-      "title": "📈 实时盈亏趋势",
-      "type": "timeseries",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "axisBorderShow": false,
+            "axisCenteredZero": false,
+            "axisColorMode": "text",
+            "axisLabel": "",
+            "axisPlacement": "auto",
+            "barAlignment": 0,
+            "barWidthFactor": 0.6,
+            "drawStyle": "line",
+            "fillOpacity": 10,
+            "gradientMode": "none",
+            "hideFrom": {
+              "legend": false,
+              "tooltip": false,
+              "viz": false
+            },
+            "insertNulls": false,
+            "lineInterpolation": "linear",
+            "lineWidth": 2,
+            "pointSize": 5,
+            "scaleDistribution": {
+              "type": "linear"
+            },
+            "showPoints": "never",
+            "spanNulls": false,
+            "stacking": {
+              "group": "A",
+              "mode": "none"
+            },
+            "thresholdsStyle": {
+              "mode": "off"
+            }
+          },
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "unit": "short"
+        },
+        "overrides": []
+      },
       "gridPos": {
-        "x": 0,
-        "y": 18,
+        "h": 8,
         "w": 12,
-        "h": 8
+        "x": 0,
+        "y": 17
+      },
+      "id": 6,
+      "options": {
+        "legend": {
+          "calcs": [],
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
       },
       "targets": [
         {
@@ -353,23 +444,51 @@
           "refId": "B"
         }
       ],
+      "title": "📈 实时盈亏趋势",
+      "type": "timeseries"
+    },
+    {
       "fieldConfig": {
         "defaults": {
-          "custom": {
-            "drawStyle": "line",
-            "lineInterpolation": "linear",
-            "lineWidth": 2,
-            "fillOpacity": 10,
-            "gradientMode": "none",
-            "spanNulls": false,
-            "showPoints": "never",
-            "pointSize": 5
-          },
           "color": {
             "mode": "palette-classic"
           },
+          "custom": {
+            "axisBorderShow": false,
+            "axisCenteredZero": false,
+            "axisColorMode": "text",
+            "axisLabel": "",
+            "axisPlacement": "auto",
+            "barAlignment": 0,
+            "barWidthFactor": 0.6,
+            "drawStyle": "line",
+            "fillOpacity": 10,
+            "gradientMode": "none",
+            "hideFrom": {
+              "legend": false,
+              "tooltip": false,
+              "viz": false
+            },
+            "insertNulls": false,
+            "lineInterpolation": "linear",
+            "lineWidth": 2,
+            "pointSize": 5,
+            "scaleDistribution": {
+              "type": "linear"
+            },
+            "showPoints": "never",
+            "spanNulls": false,
+            "stacking": {
+              "group": "A",
+              "mode": "none"
+            },
+            "thresholdsStyle": {
+              "mode": "off"
+            }
+          },
           "mappings": [],
           "thresholds": {
+            "mode": "absolute",
             "steps": [
               {
                 "color": "green",
@@ -378,29 +497,27 @@
             ]
           },
           "unit": "short"
-        }
-      },
-      "options": {
-        "tooltip": {
-          "mode": "multi",
-          "sort": "none"
         },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 17
+      },
+      "id": 7,
+      "options": {
         "legend": {
           "calcs": [],
           "displayMode": "list",
-          "placement": "bottom"
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
         }
-      }
-    },
-    {
-      "id": 7,
-      "title": "📊 持仓分布",
-      "type": "timeseries",
-      "gridPos": {
-        "x": 12,
-        "y": 18,
-        "w": 12,
-        "h": 8
       },
       "targets": [
         {
@@ -409,55 +526,66 @@
           "refId": "A"
         }
       ],
+      "title": "📊 持仓分布",
+      "type": "timeseries"
+    },
+    {
       "fieldConfig": {
         "defaults": {
           "custom": {
-            "drawStyle": "line",
-            "lineInterpolation": "linear",
-            "lineWidth": 2,
-            "fillOpacity": 10,
-            "gradientMode": "none",
-            "spanNulls": false,
-            "showPoints": "never",
-            "pointSize": 5
+            "align": "auto",
+            "cellOptions": {
+              "type": "auto"
+            },
+            "inspect": false
           },
-          "color": {
-            "mode": "palette-classic"
-          },
-          "mappings": [],
+          "mappings": [
+            {
+              "options": {
+                "0": {
+                  "color": "red",
+                  "text": "❌ 异常"
+                },
+                "1": {
+                  "color": "green",
+                  "text": "✅ 健康"
+                }
+              },
+              "type": "value"
+            }
+          ],
           "thresholds": {
+            "mode": "absolute",
             "steps": [
               {
                 "color": "green",
                 "value": null
               }
             ]
-          },
-          "unit": "short"
-        }
-      },
-      "options": {
-        "tooltip": {
-          "mode": "multi",
-          "sort": "none"
+          }
         },
-        "legend": {
-          "calcs": [],
-          "displayMode": "list",
-          "placement": "bottom"
-        }
-      }
-    },
-    {
-      "id": 8,
-      "title": "📡 服务健康详情",
-      "type": "table",
-      "gridPos": {
-        "x": 0,
-        "y": 26,
-        "w": 12,
-        "h": 8
+        "overrides": []
       },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 25
+      },
+      "id": 8,
+      "options": {
+        "cellHeight": "sm",
+        "footer": {
+          "countRows": false,
+          "fields": "",
+          "reducer": [
+            "sum"
+          ],
+          "show": false
+        },
+        "showHeader": true
+      },
+      "pluginVersion": "11.2.0",
       "targets": [
         {
           "expr": "last_over_time(quant_service_health{env=\"$env\"}[5m])",
@@ -465,22 +593,29 @@
           "refId": "A"
         }
       ],
+      "title": "📡 服务健康详情",
       "transformations": [
         {
           "id": "groupBy",
           "options": {
             "fields": {
-              "service_name": {
-                "aggregations": ["lastNotNull"],
-                "operation": "groupby"
+              "Value": {
+                "aggregations": [
+                  "lastNotNull"
+                ],
+                "operation": "aggregate"
               },
               "env": {
-                "aggregations": ["lastNotNull"],
+                "aggregations": [
+                  "lastNotNull"
+                ],
                 "operation": "groupby"
               },
-              "Value": {
-                "aggregations": ["lastNotNull"],
-                "operation": "aggregate"
+              "service_name": {
+                "aggregations": [
+                  "lastNotNull"
+                ],
+                "operation": "groupby"
               }
             }
           }
@@ -491,87 +626,62 @@
             "excludeByName": {
               "Time": true,
               "__name__": true,
-              "job": true,
-              "instance": true
+              "instance": true,
+              "job": true
             },
             "indexByName": {},
             "renameByName": {
-              "service_name": "🔧 服务名称",
+              "Value (lastNotNull)": "🚀 状态",
               "env": "🌍 环境",
-              "Value (lastNotNull)": "🚀 状态"
+              "service_name": "🔧 服务名称"
             }
           }
         }
       ],
-      "fieldConfig": {
-        "defaults": {
-          "custom": {
-            "align": "auto",
-            "displayMode": "auto"
-          },
-          "mappings": [
-            {
-              "options": {
-                "0": {
-                  "text": "❌ 异常",
-                  "color": "red"
-                },
-                "1": {
-                  "text": "✅ 健康",
-                  "color": "green"
-                }
-              },
-              "type": "value"
-            }
-          ],
-          "thresholds": {
-            "steps": [
-              {
-                "color": "green",
-                "value": null
-              }
-            ]
-          }
-        }
-      },
-      "options": {
-        "showHeader": true
-      }
+      "type": "table"
     },
     {
-      "id": 9,
-      "title": "⚡ Kafka消费延迟",
-      "type": "timeseries",
-      "gridPos": {
-        "x": 12,
-        "y": 26,
-        "w": 12,
-        "h": 8
-      },
-      "targets": [
-        {
-          "expr": "quant_kafka_consumer_lag{env=\"$env\"}",
-          "legendFormat": "{{topic}} - {{consumer_group}}",
-          "refId": "A"
-        }
-      ],
       "fieldConfig": {
         "defaults": {
-          "custom": {
-            "drawStyle": "line",
-            "lineInterpolation": "linear",
-            "lineWidth": 2,
-            "fillOpacity": 10,
-            "gradientMode": "none",
-            "spanNulls": false,
-            "showPoints": "never",
-            "pointSize": 5
-          },
           "color": {
             "mode": "palette-classic"
           },
+          "custom": {
+            "axisBorderShow": false,
+            "axisCenteredZero": false,
+            "axisColorMode": "text",
+            "axisLabel": "",
+            "axisPlacement": "auto",
+            "barAlignment": 0,
+            "barWidthFactor": 0.6,
+            "drawStyle": "line",
+            "fillOpacity": 10,
+            "gradientMode": "none",
+            "hideFrom": {
+              "legend": false,
+              "tooltip": false,
+              "viz": false
+            },
+            "insertNulls": false,
+            "lineInterpolation": "linear",
+            "lineWidth": 2,
+            "pointSize": 5,
+            "scaleDistribution": {
+              "type": "linear"
+            },
+            "showPoints": "never",
+            "spanNulls": false,
+            "stacking": {
+              "group": "A",
+              "mode": "none"
+            },
+            "thresholdsStyle": {
+              "mode": "off"
+            }
+          },
           "mappings": [],
           "thresholds": {
+            "mode": "absolute",
             "steps": [
               {
                 "color": "green",
@@ -588,28 +698,105 @@
             ]
           },
           "unit": "short"
-        }
-      },
-      "options": {
-        "tooltip": {
-          "mode": "multi",
-          "sort": "none"
         },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 25
+      },
+      "id": 9,
+      "options": {
         "legend": {
           "calcs": [],
           "displayMode": "list",
-          "placement": "bottom"
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
         }
-      }
+      },
+      "targets": [
+        {
+          "expr": "quant_kafka_consumer_lag{env=\"$env\"}",
+          "legendFormat": "{{topic}} - {{consumer_group}}",
+          "refId": "A"
+        }
+      ],
+      "title": "⚡ Kafka消费延迟",
+      "type": "timeseries"
     }
   ],
+  "refresh": "30s",
+  "schemaVersion": 39,
+  "tags": [],
+  "templating": {
+    "list": [
+      {
+        "current": {
+          "selected": false,
+          "text": "dev",
+          "value": "dev"
+        },
+        "datasource": {
+          "type": "prometheus",
+          "uid": "PBFA97CFB590B2093"
+        },
+        "definition": "",
+        "hide": 0,
+        "includeAll": false,
+        "multi": false,
+        "name": "env",
+        "options": [],
+        "query": "label_values(quant_signals_total, env)",
+        "refresh": 1,
+        "regex": "",
+        "skipUrlSync": false,
+        "sort": 0,
+        "type": "query"
+      },
+      {
+        "allValue": ".*",
+        "current": {
+          "selected": true,
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        },
+        "datasource": {
+          "type": "prometheus",
+          "uid": "PBFA97CFB590B2093"
+        },
+        "definition": "",
+        "hide": 0,
+        "includeAll": true,
+        "multi": true,
+        "name": "strategy",
+        "options": [],
+        "query": "label_values(quant_signals_total{env=\"$env\"}, strategy)",
+        "refresh": 1,
+        "regex": "",
+        "skipUrlSync": false,
+        "sort": 0,
+        "type": "query"
+      }
+    ]
+  },
   "time": {
     "from": "now-1h",
     "to": "now"
   },
   "timepicker": {},
-  "annotations": {
-    "list": []
-  },
-  "links": []
+  "timezone": "Asia/Shanghai",
+  "title": "🚀 量化交易系统综合监控 v2.0",
+  "uid": "quantitative-trading-v2",
+  "version": 1,
+  "weekStart": ""
 }

@@ -430,6 +430,12 @@ class OrderPersistenceService:
     def _insert_fill_row(self, record: Dict[str, Any]) -> None:
         if record["fill_quantity"] <= 0:
             return
+        
+        if record["fill_price"] <= 0:
+            logger.debug("Skip fill insert due to zero price", 
+                        client_oid=record.get("client_oid"), 
+                        price=record["fill_price"])
+            return
 
         row = (
             record.get("fill_id"),

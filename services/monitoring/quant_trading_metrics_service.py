@@ -145,7 +145,7 @@ class QuantTradingMetricsService:
         self.signals_total = Counter(
             'quant_signals_total',
             'Total trading signals generated',
-            ['env', 'symbol', 'strategy', 'signal_type', 'model']
+            ['env', 'symbol', 'strategy', 'signal_type', 'model', 'score', 'signal_strength', 'target_position']
         )
         
         self.signal_scores = Histogram(
@@ -204,13 +204,13 @@ class QuantTradingMetricsService:
         self.orders_total = Counter(
             'quant_orders_total',
             'Total orders generated',
-            ['env', 'symbol', 'side', 'order_type', 'strategy', 'status']
+            ['env', 'symbol', 'side', 'order_type', 'strategy', 'status', 'quantity', 'price']
         )
         
         self.fills_total = Counter(
             'quant_fills_total',
             'Total fills received',
-            ['env', 'symbol', 'side', 'strategy']
+            ['env', 'symbol', 'side', 'strategy', 'quantity', 'price']
         )
         
         self.execution_latency = Histogram(
@@ -346,6 +346,12 @@ class QuantTradingMetricsService:
                     signal_type = payload.get('signal_type', payload.get('direction', 'unknown'))
                     score = payload.get('score', 0.0)
                     strength = payload.get('signal_strength', payload.get('strength', 0.0))
+                    target_position = payload.get('target_position', 0.0)
+                    
+                    # 转换为字符串标签 (Prometheus标签必须是字符串)
+                    score_str = f"{score:.4f}" if isinstance(score, (int, float)) else str(score)
+                    strength_str = f"{strength:.4f}" if isinstance(strength, (int, float)) else str(strength)
+                    target_position_str = f"{target_position:.4f}" if isinstance(target_position, (int, float)) else str(target_position)
                     
                     # 更新基础信号指标
                     model_name = payload.get('model_name', 'unknown')
@@ -354,7 +360,10 @@ class QuantTradingMetricsService:
                         symbol=symbol,
                         strategy=strategy,
                         signal_type=signal_type,
-                        model=model_name
+                        model=model_name,
+                        score=score_str,
+                        signal_strength=strength_str,
+                        target_position=target_position_str
                     ).inc()
                     
                     # 信号分数分布
@@ -466,6 +475,12 @@ class QuantTradingMetricsService:
                     status = payload.get('status', 'unknown')
                     order_type = payload.get('order_type', 'market')
                     client_signal_id = payload.get('client_signal_id')
+                    quantity = payload.get('quantity', 0)
+                    price = payload.get('price', 0)
+                    
+                    # 转换为字符串标签 (Prometheus标签必须是字符串)
+                    quantity_str = f"{quantity:.0f}" if isinstance(quantity, (int, float)) else str(quantity)
+                    price_str = f"{price:.2f}" if isinstance(price, (int, float)) else str(price)
 
                     # 订单统计
                     order_labels = (
@@ -482,7 +497,9 @@ class QuantTradingMetricsService:
                         side=side,
                         order_type=order_type,
                         strategy=strategy,
-                        status=status
+                        status=status,
+                        quantity=quantity_str,
+                        price=price_str
                     ).inc()
                     self._order_counter_totals[order_labels] += 1
                     
@@ -564,6 +581,10 @@ class QuantTradingMetricsService:
                     strategy = payload.get('strategy', 'unknown')
                     fill_price = payload.get('fill_price', 0.0)
                     fill_quantity = payload.get('fill_quantity', 0.0)
+                    
+                    # 转换为字符串标签 (Prometheus标签必须是字符串)
+                    quantity_str = f"{fill_quantity:.0f}" if isinstance(fill_quantity, (int, float)) else str(fill_quantity)
+                    price_str = f"{fill_price:.2f}" if isinstance(fill_price, (int, float)) else str(fill_price)
 
                     # 成交统计
                     fill_labels = (
@@ -571,12 +592,16 @@ class QuantTradingMetricsService:
                         symbol,
                         side,
                         strategy,
+                        quantity_str,
+                        price_str,
                     )
                     self.fills_total.labels(
                         env=self.env,
                         symbol=symbol,
                         side=side,
-                        strategy=strategy
+                        strategy=strategy,
+                        quantity=quantity_str,
+                        price=price_str
                     ).inc()
                     self._fill_counter_totals[fill_labels] += 1
                     
@@ -682,10 +707,11 @@ class QuantTradingMetricsService:
         try:
             order_rows = self.ch_client.execute(
                 """
-                SELECT symbol, side, order_type, strategy, status, count() AS cnt
+                SELECT symbol, side, order_type, strategy, status, 
+                       quantity, price, count() AS cnt
                 FROM trading.orders_unified_core
                 WHERE env = %(env)s
-                GROUP BY symbol, side, order_type, strategy, status
+                GROUP BY symbol, side, order_type, strategy, status, quantity, price
                 """,
                 {"env": env},
             )
@@ -693,7 +719,11 @@ class QuantTradingMetricsService:
             logger.warning("查询订单持久化数据失败", error=str(exc))
             order_rows = []
 
-        for symbol, side, order_type, strategy, status, count in order_rows:
+        for symbol, side, order_type, strategy, status, quantity, price, count in order_rows:
+            # 格式化数量和价格
+            quantity_str = f"{quantity:.0f}" if isinstance(quantity, (int, float)) else str(quantity)
+            price_str = f"{price:.2f}" if isinstance(price, (int, float)) else str(price)
+            
             labels = (
                 env,
                 self._label_value(symbol),
@@ -701,6 +731,8 @@ class QuantTradingMetricsService:
                 self._label_value(order_type, default="market"),
                 self._label_value(strategy, default="default"),
                 self._label_value(status, default="pending"),
+                quantity_str,
+                price_str,
             )
             recorded = self._order_counter_totals.get(labels, 0)
             if count > recorded:
@@ -711,6 +743,8 @@ class QuantTradingMetricsService:
                     order_type=labels[3],
                     strategy=labels[4],
                     status=labels[5],
+                    quantity=labels[6],
+                    price=labels[7]
                 ).inc(count - recorded)
                 self._order_counter_totals[labels] = count
 
@@ -718,10 +752,10 @@ class QuantTradingMetricsService:
         try:
             fill_rows = self.ch_client.execute(
                 """
-                SELECT symbol, side, strategy, count() AS cnt
+                SELECT symbol, side, strategy, fill_quantity, fill_price, count() AS cnt
                 FROM trading.fills_core
                 WHERE env = %(env)s
-                GROUP BY symbol, side, strategy
+                GROUP BY symbol, side, strategy, fill_quantity, fill_price
                 """,
                 {"env": env},
             )
@@ -729,12 +763,18 @@ class QuantTradingMetricsService:
             logger.warning("查询成交持久化数据失败", error=str(exc))
             fill_rows = []
 
-        for symbol, side, strategy, count in fill_rows:
+        for symbol, side, strategy, fill_quantity, fill_price, count in fill_rows:
+            # 格式化数量和价格
+            quantity_str = f"{fill_quantity:.0f}" if isinstance(fill_quantity, (int, float)) else str(fill_quantity)
+            price_str = f"{fill_price:.2f}" if isinstance(fill_price, (int, float)) else str(fill_price)
+            
             labels = (
                 env,
                 self._label_value(symbol),
                 self._label_value(side),
                 self._label_value(strategy, default="default"),
+                quantity_str,
+                price_str,
             )
             recorded = self._fill_counter_totals.get(labels, 0)
             if count > recorded:
@@ -743,6 +783,8 @@ class QuantTradingMetricsService:
                     symbol=labels[1],
                     side=labels[2],
                     strategy=labels[3],
+                    quantity=labels[4],
+                    price=labels[5]
                 ).inc(count - recorded)
                 self._fill_counter_totals[labels] = count
 

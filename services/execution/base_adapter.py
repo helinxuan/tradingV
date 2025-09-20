@@ -197,6 +197,165 @@ class BaseExecutionAdapter(ABC):
         """
         pass
     
+    # ===== 通用成交处理逻辑 =====
+    
+    async def _publish_fill(
+        self,
+        order: Dict,
+        fill_price: float,
+        fill_quantity: int,
+        commission: float = 0.0,
+    ) -> None:
+        """发布成交信息（通用逻辑）"""
+        if fill_quantity <= 0:
+            logger.debug("Skip fill publish due to zero quantity", client_oid=order.get("client_oid"))
+            return
+        
+        if fill_price <= 0:
+            logger.debug("Skip fill publish due to zero price", 
+                        client_oid=order.get("client_oid"), 
+                        price=fill_price)
+            return
+
+        client_oid = order.get("client_oid")
+        fill = {
+            "fill_id": f"FILL_{datetime.utcnow().strftime('%Y%m%d%H%M%S%f')}_{client_oid}",
+            "client_oid": client_oid,
+            "broker_oid": order.get("broker_oid"),
+            "symbol": order.get("symbol"),
+            "side": order.get("side"),
+            "fill_price": float(fill_price),
+            "fill_quantity": int(fill_quantity),
+            "commission": float(commission),
+            "fill_time": datetime.utcnow().isoformat(),
+            "strategy": order.get("strategy"),
+            "adapter": self.adapter_name,
+        }
+
+        topic = self.config.kafka_topics.format(
+            env=self.config.env.env,
+            topic_type='fills'
+        )
+
+        try:
+            await self.producer.send_message(
+                topic=topic,
+                payload=fill,
+                key=order.get('symbol'),
+                source=f"{self.adapter_name}_adapter"
+            )
+            self.last_fill_event = datetime.now(timezone.utc)
+            self.last_error = None
+        except Exception as exc:
+            self.last_error = str(exc)
+            logger.error("Failed to publish fill", client_oid=client_oid, error=str(exc))
+            raise
+
+        logger.info("Fill processed", 
+                   client_oid=client_oid, 
+                   symbol=order.get('symbol'),
+                   adapter=self.adapter_name)
+    
+    async def _handle_fill_from_broker(
+        self,
+        client_oid: str,
+        fill_price: float,
+        fill_quantity: int,
+        commission: float = 0.0
+    ) -> None:
+        """处理来自券商的成交（通用逻辑）"""
+        order = self.orders.get(client_oid)
+        if not order:
+            logger.warning("Fill received for unknown order", 
+                         client_oid=client_oid,
+                         adapter=self.adapter_name)
+            return
+
+        # 更新订单状态
+        order["status"] = OrderState.FILLED.value
+        order["fill_price"] = fill_price
+        order["fill_quantity"] = fill_quantity
+        order["fill_time"] = datetime.utcnow().isoformat()
+
+        # 发送订单状态更新
+        await self._send_order_update(client_oid, OrderState.FILLED)
+        
+        # 发布成交信息
+        await self._publish_fill(order, fill_price, fill_quantity, commission)
+
+        # 更新账户信息（如果是模拟模式）
+        await self._update_account_from_fill(order, fill_price, fill_quantity, commission)
+
+        # 从待处理订单中移除
+        self.pending_orders.discard(client_oid)
+
+        logger.info("Fill handled",
+                   client_oid=client_oid,
+                   symbol=order.get("symbol"),
+                   quantity=fill_quantity,
+                   price=fill_price,
+                   adapter=self.adapter_name)
+    
+    async def _simulate_order_execution(
+        self,
+        order_request: Dict,
+        broker_oid: str,
+        delay_seconds: float = 0.1
+    ) -> None:
+        """模拟订单执行（通用逻辑）"""
+        client_oid = order_request["client_oid"]
+        
+        # 模拟执行延迟
+        await asyncio.sleep(delay_seconds)
+        
+        order = self.orders.get(client_oid)
+        if not order:
+            logger.warning("Order not found for simulation", 
+                         client_oid=client_oid,
+                         adapter=self.adapter_name)
+            return
+
+        quantity = int(order_request.get("quantity", 0) or 0)
+        if quantity <= 0:
+            logger.warning("Invalid quantity for simulation", 
+                         client_oid=client_oid,
+                         adapter=self.adapter_name)
+            return
+
+        # 获取模拟价格
+        fill_price = await self._get_simulation_price(order_request)
+        commission = float(order_request.get("commission") or 0.0)
+
+        # 处理成交
+        await self._handle_fill_from_broker(client_oid, fill_price, quantity, commission)
+
+        logger.info("Simulated execution completed",
+                   client_oid=client_oid,
+                   symbol=order_request["symbol"],
+                   quantity=quantity,
+                   price=fill_price,
+                   adapter=self.adapter_name)
+    
+    async def _get_simulation_price(self, order_request: Dict) -> float:
+        """获取模拟价格（可被子类重写）"""
+        # 默认使用订单价格或环境变量中的默认价格
+        fallback_price = float(order_request.get("price") or 0.0)
+        if fallback_price > 0:
+            return fallback_price
+        
+        return float(os.getenv("TRADING_PAPER_DEFAULT_PRICE", "100.0"))
+    
+    async def _update_account_from_fill(
+        self,
+        order: Dict,
+        fill_price: float,
+        fill_quantity: int,
+        commission: float = 0.0
+    ) -> None:
+        """根据成交更新账户信息（可被子类重写）"""
+        # 基类默认不做任何处理，由子类实现具体逻辑
+        pass
+    
     # ===== 通用业务逻辑 =====
     
     async def _start_order_consumer(self):

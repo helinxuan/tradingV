@@ -67,8 +67,65 @@ class ServiceManager:
         
         logger.info(f"ServiceManager initialized for environment: {env}")
     
+    def _get_recommended_adapter(self) -> str:
+        """根据环境推荐适配器"""
+        # 1. 检查环境变量
+        env_adapter = os.getenv('TRADING_ADAPTER_TYPE')
+        if env_adapter:
+            return env_adapter.lower()
+        
+        # 2. 根据环境推荐
+        recommendations = {
+            'dev': 'mock',      # 开发环境推荐 Mock
+            'paper': 'tiger',   # 纸盘推荐 Tiger 模拟模式
+            'live': 'tiger'     # 实盘推荐 Tiger 真实模式
+        }
+        adapter = recommendations.get(self.env, 'mock')
+        logger.info(f"Using recommended adapter for {self.env}: {adapter}")
+        return adapter
+    
+    def get_default_services_for_env(self) -> List[str]:
+        """根据环境获取默认启动的服务"""
+        if self.env == "dev":
+            # dev 环境：启动开发调试所需的核心服务
+            return [
+                "clock",
+                "mock_data", 
+                "qlib_online",
+                "decision_engine",
+                "execution_adapter",  # 自动选择 mock 适配器
+                "order_persistence",
+                "quant_trading_metrics"
+            ]
+        elif self.env == "paper":
+            # paper 环境：启动纸盘交易服务
+            return [
+                "clock",
+                "qlib_online",
+                "decision_engine", 
+                "execution_adapter",  # 自动选择 tiger 适配器
+                "order_persistence",
+                "quant_trading_metrics"
+            ]
+        elif self.env == "live":
+            # live 环境：启动生产交易服务
+            return [
+                "clock",
+                "qlib_online",
+                "decision_engine",
+                "execution_adapter",  # 自动选择 tiger 适配器
+                "order_persistence",
+                "quant_trading_metrics"
+            ]
+        else:
+            # 未知环境，返回最小服务集
+            return ["execution_adapter"]
+    
     def _init_services_config(self) -> Dict[str, ServiceConfig]:
         """初始化服务配置"""
+        # 根据环境选择适配器
+        adapter_type = self._get_recommended_adapter()
+        
         return {
             "clock": ServiceConfig(
                 name="Clock Service",
@@ -118,21 +175,24 @@ class ServiceManager:
                 priority=4,
                 health_check_endpoint="http://localhost:8004/health"
             ),
-            "tiger_adapter": ServiceConfig(
-                name="Tiger Adapter",
-                module_path="services.execution.tiger_adapter.tiger_adapter",
+            "execution_adapter": ServiceConfig(
+                name="Execution Adapter (Universal)",
+                module_path="services.execution.adapter_launcher",
                 port=8005,
-                dependencies=["decision_engine"],
+                dependencies=[],  # 可以独立启动进行测试
                 startup_timeout=150,
                 health_check_interval=3.0,
                 priority=5,
-                health_check_endpoint="http://localhost:8005/health"
+                health_check_endpoint="http://localhost:8005/health",
+                env_vars={
+                    "TRADING_ADAPTER_TYPE": adapter_type
+                }
             ),
             "order_persistence": ServiceConfig(
                 name="Order Persistence Service",
                 module_path="services.execution.order_persistence_service",
                 port=8006,
-                dependencies=["tiger_adapter"],
+                dependencies=[],  # 适配器是可选依赖，持久化服务可以独立启动
                 startup_timeout=120,
                 health_check_interval=3.0,
                 priority=6,
@@ -721,7 +781,12 @@ def main():
             logger.error("Prerequisites check failed")
             sys.exit(1)
         
-        if manager.start_all(services=args.services):
+        # 如果没有指定服务，根据环境选择默认服务
+        services_to_start = args.services
+        if not services_to_start:
+            services_to_start = manager.get_default_services_for_env()
+        
+        if manager.start_all(services=services_to_start):
             logger.info("\n✅ System ready for trading!")
             logger.info("Press Ctrl+C to stop all services")
             

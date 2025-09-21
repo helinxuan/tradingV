@@ -5,6 +5,11 @@
 提供完整的量化交易系统可观测性
 """
 
+import sys
+import os
+# 添加项目根目录到 Python 路径
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+
 import asyncio
 import json
 import os
@@ -145,7 +150,7 @@ class QuantTradingMetricsService:
         self.signals_total = Counter(
             'quant_signals_total',
             'Total trading signals generated',
-            ['env', 'symbol', 'strategy', 'signal_type', 'model', 'score', 'signal_strength', 'target_position']
+            ['env', 'symbol', 'strategy', 'signal_type', 'model', 'score', 'signal_strength', 'target_position', 'trace_id']
         )
         
         self.signal_scores = Histogram(
@@ -204,13 +209,13 @@ class QuantTradingMetricsService:
         self.orders_total = Counter(
             'quant_orders_total',
             'Total orders generated',
-            ['env', 'symbol', 'side', 'order_type', 'strategy', 'status', 'quantity', 'price']
+            ['env', 'symbol', 'side', 'order_type', 'strategy', 'status', 'quantity', 'price', 'client_oid', 'trace_id']
         )
         
         self.fills_total = Counter(
             'quant_fills_total',
             'Total fills received',
-            ['env', 'symbol', 'side', 'strategy', 'quantity', 'price']
+            ['env', 'symbol', 'side', 'strategy', 'quantity', 'price', 'client_oid', 'trace_id']
         )
         
         self.execution_latency = Histogram(
@@ -325,7 +330,7 @@ class QuantTradingMetricsService:
             *self.signal_topics,
             bootstrap_servers=self.kafka_bootstrap_servers,
             group_id=f'{self.config.env.kafka_group_id_prefix}.metrics.signals',
-            auto_offset_reset=self.config.env.kafka_auto_offset_reset,
+            auto_offset_reset='latest',  # 强制使用 latest，只读取新消息
             value_deserializer=lambda x: json.loads(x.decode('utf-8'))
         )
 
@@ -339,6 +344,7 @@ class QuantTradingMetricsService:
                 try:
                     signal_data = message.value
                     payload = signal_data.get('payload', signal_data)
+                    trace_id = signal_data.get('trace_id', 'unknown')  # 从 MessageEnvelope 获取 trace_id
                     
                     # 基础信号信息
                     symbol = payload.get('symbol', 'unknown')
@@ -363,7 +369,8 @@ class QuantTradingMetricsService:
                         model=model_name,
                         score=score_str,
                         signal_strength=strength_str,
-                        target_position=target_position_str
+                        target_position=target_position_str,
+                        trace_id=trace_id
                     ).inc()
                     
                     # 信号分数分布
@@ -413,7 +420,7 @@ class QuantTradingMetricsService:
                     signal_record = {
                         'symbol': symbol,
                         'strategy': strategy,
-                        'client_signal_id': payload.get('client_signal_id'),
+                        'trace_id': signal_data.get('trace_id', 'unknown'),
                         'timestamp': datetime.now(),
                         'score': score,
                         'strength': strength,
@@ -454,7 +461,7 @@ class QuantTradingMetricsService:
             self.topics["orders"],
             bootstrap_servers=self.kafka_bootstrap_servers,
             group_id=f'{self.config.env.kafka_group_id_prefix}.metrics.orders',
-            auto_offset_reset=self.config.env.kafka_auto_offset_reset,
+            auto_offset_reset='latest',  # 强制使用 latest，只读取新消息
             value_deserializer=lambda x: json.loads(x.decode('utf-8'))
         )
 
@@ -468,13 +475,14 @@ class QuantTradingMetricsService:
                 try:
                     order_data = message.value
                     payload = order_data.get('payload', order_data)
+                    trace_id = order_data.get('trace_id', 'unknown')  # 从 MessageEnvelope 获取 trace_id
                     
                     symbol = payload.get('symbol', 'unknown')
                     side = payload.get('side', 'unknown')
                     strategy = payload.get('strategy', 'unknown')
                     status = payload.get('status', 'unknown')
                     order_type = payload.get('order_type', 'market')
-                    client_signal_id = payload.get('client_signal_id')
+                    client_oid = payload.get('client_oid', 'unknown')
                     quantity = payload.get('quantity', 0)
                     price = payload.get('price', 0)
                     
@@ -499,15 +507,17 @@ class QuantTradingMetricsService:
                         strategy=strategy,
                         status=status,
                         quantity=quantity_str,
-                        price=price_str
+                        price=price_str,
+                        client_oid=client_oid,
+                        trace_id=trace_id
                     ).inc()
                     self._order_counter_totals[order_labels] += 1
                     
                     # 新订单处理
                     if status in ['pending', 'new', None]:
                         # 计算执行延迟
-                        if client_signal_id:
-                            self._calculate_execution_latency(client_signal_id, symbol, strategy)
+                        if trace_id and trace_id != 'unknown':
+                            self._calculate_execution_latency(trace_id, symbol, strategy)
                         
                         # 更新策略统计
                         self.strategy_metrics[strategy].orders_placed += 1
@@ -561,7 +571,7 @@ class QuantTradingMetricsService:
             self.topics["fills"],
             bootstrap_servers=self.kafka_bootstrap_servers,
             group_id=f'{self.config.env.kafka_group_id_prefix}.metrics.fills',
-            auto_offset_reset=self.config.env.kafka_auto_offset_reset,
+            auto_offset_reset='latest',  # 强制使用 latest，只读取新消息
             value_deserializer=lambda x: json.loads(x.decode('utf-8'))
         )
 
@@ -575,12 +585,25 @@ class QuantTradingMetricsService:
                 try:
                     fill_data = message.value
                     payload = fill_data.get('payload', fill_data)
+                    trace_id = fill_data.get('trace_id', 'unknown')  # 从 MessageEnvelope 获取 trace_id
                     
                     symbol = payload.get('symbol', 'unknown')
                     side = payload.get('side', 'unknown')
                     strategy = payload.get('strategy', 'unknown')
+                    client_oid = payload.get('client_oid', 'unknown')
                     fill_price = payload.get('fill_price', 0.0)
                     fill_quantity = payload.get('fill_quantity', 0.0)
+                    
+                    # 过滤无效的成交记录（与持久化服务保持一致）
+                    if fill_quantity <= 0:
+                        logger.debug("Skip fill metrics due to zero quantity", client_oid=client_oid)
+                        continue
+                    
+                    if fill_price <= 0:
+                        logger.debug("Skip fill metrics due to zero price", 
+                                   client_oid=client_oid, 
+                                   price=fill_price)
+                        continue
                     
                     # 转换为字符串标签 (Prometheus标签必须是字符串)
                     quantity_str = f"{fill_quantity:.0f}" if isinstance(fill_quantity, (int, float)) else str(fill_quantity)
@@ -601,7 +624,9 @@ class QuantTradingMetricsService:
                         side=side,
                         strategy=strategy,
                         quantity=quantity_str,
-                        price=price_str
+                        price=price_str,
+                        client_oid=client_oid,
+                        trace_id=trace_id
                     ).inc()
                     self._fill_counter_totals[fill_labels] += 1
                     
@@ -708,10 +733,10 @@ class QuantTradingMetricsService:
             order_rows = self.ch_client.execute(
                 """
                 SELECT symbol, side, order_type, strategy, status, 
-                       quantity, price, count() AS cnt
+                       quantity, price, client_oid, trace_id, count() AS cnt
                 FROM trading.orders_unified_core
                 WHERE env = %(env)s
-                GROUP BY symbol, side, order_type, strategy, status, quantity, price
+                GROUP BY symbol, side, order_type, strategy, status, quantity, price, client_oid, trace_id
                 """,
                 {"env": env},
             )
@@ -719,7 +744,7 @@ class QuantTradingMetricsService:
             logger.warning("查询订单持久化数据失败", error=str(exc))
             order_rows = []
 
-        for symbol, side, order_type, strategy, status, quantity, price, count in order_rows:
+        for symbol, side, order_type, strategy, status, quantity, price, client_oid, trace_id, count in order_rows:
             # 格式化数量和价格
             quantity_str = f"{quantity:.0f}" if isinstance(quantity, (int, float)) else str(quantity)
             price_str = f"{price:.2f}" if isinstance(price, (int, float)) else str(price)
@@ -733,6 +758,8 @@ class QuantTradingMetricsService:
                 self._label_value(status, default="pending"),
                 quantity_str,
                 price_str,
+                self._label_value(client_oid, default="unknown"),
+                self._label_value(trace_id, default="unknown"),
             )
             recorded = self._order_counter_totals.get(labels, 0)
             if count > recorded:
@@ -744,7 +771,9 @@ class QuantTradingMetricsService:
                     strategy=labels[4],
                     status=labels[5],
                     quantity=labels[6],
-                    price=labels[7]
+                    price=labels[7],
+                    client_oid=labels[8],
+                    trace_id=labels[9]
                 ).inc(count - recorded)
                 self._order_counter_totals[labels] = count
 
@@ -752,10 +781,10 @@ class QuantTradingMetricsService:
         try:
             fill_rows = self.ch_client.execute(
                 """
-                SELECT symbol, side, strategy, fill_quantity, fill_price, count() AS cnt
+                SELECT symbol, side, strategy, fill_quantity, fill_price, client_oid, trace_id, count() AS cnt
                 FROM trading.fills_core
                 WHERE env = %(env)s
-                GROUP BY symbol, side, strategy, fill_quantity, fill_price
+                GROUP BY symbol, side, strategy, fill_quantity, fill_price, client_oid, trace_id
                 """,
                 {"env": env},
             )
@@ -763,7 +792,7 @@ class QuantTradingMetricsService:
             logger.warning("查询成交持久化数据失败", error=str(exc))
             fill_rows = []
 
-        for symbol, side, strategy, fill_quantity, fill_price, count in fill_rows:
+        for symbol, side, strategy, fill_quantity, fill_price, client_oid, trace_id, count in fill_rows:
             # 格式化数量和价格
             quantity_str = f"{fill_quantity:.0f}" if isinstance(fill_quantity, (int, float)) else str(fill_quantity)
             price_str = f"{fill_price:.2f}" if isinstance(fill_price, (int, float)) else str(fill_price)
@@ -775,6 +804,8 @@ class QuantTradingMetricsService:
                 self._label_value(strategy, default="default"),
                 quantity_str,
                 price_str,
+                self._label_value(client_oid, default="unknown"),
+                self._label_value(trace_id, default="unknown"),
             )
             recorded = self._fill_counter_totals.get(labels, 0)
             if count > recorded:
@@ -784,7 +815,9 @@ class QuantTradingMetricsService:
                     side=labels[2],
                     strategy=labels[3],
                     quantity=labels[4],
-                    price=labels[5]
+                    price=labels[5],
+                    client_oid=labels[6],
+                    trace_id=labels[7]
                 ).inc(count - recorded)
                 self._fill_counter_totals[labels] = count
 
@@ -987,11 +1020,11 @@ class QuantTradingMetricsService:
             except Exception as e:
                 logger.error("更新衍生指标时出错", error=str(e))
 
-    def _calculate_execution_latency(self, client_signal_id: str, symbol: str, strategy: str):
+    def _calculate_execution_latency(self, trace_id: str, symbol: str, strategy: str):
         """计算执行延迟"""
         now = datetime.now()
         for signal in reversed(self.signal_buffer):
-            if signal.get('client_signal_id') == client_signal_id:
+            if signal.get('trace_id') == trace_id:
                 latency = (now - signal['timestamp']).total_seconds()
                 self.execution_latency.labels(
                     env=self.env,

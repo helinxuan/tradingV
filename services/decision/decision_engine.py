@@ -3,14 +3,19 @@
 import argparse
 import asyncio
 import os
+import sys
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
 import structlog
 
+# Add project root to path
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+
 from configs.base import MessageEnvelope, TradingConfig
 from infrastructure.clickhouse.client import create_client
+from infrastructure.common.trace_id_generator import TraceIdGenerator
 from infrastructure.kafka.consumer import AsyncConsumer
 from infrastructure.kafka.producer import AsyncProducer
 from services.common import Position, ServiceHealthServer
@@ -406,7 +411,8 @@ class DecisionEngine:
             return
 
         order = self._create_order_payload(intent)
-        await self._send_order(order, trace_id=signal.signal_id or envelope.trace_id)
+        # 使用信号传递过来的 trace_id，保持完整的链路追踪
+        await self._send_order(order, trace_id=envelope.trace_id)
 
     def _build_order_intent(self, signal: TradeSignal, price: float) -> Optional[OrderIntent]:
         if price <= 0:
@@ -598,6 +604,14 @@ class DecisionEngine:
     def _generate_order_id(self) -> str:
         self.order_sequence += 1
         return f"ORD_{datetime.now(timezone.utc).strftime('%Y%m%d')}_{self.order_sequence:06d}"
+
+    def _generate_meaningful_trace_id(self, signal: TradeSignal) -> str:
+        """生成更有意义的 trace_id"""
+        return TraceIdGenerator.generate_trading_trace_id(
+            symbol=signal.symbol,
+            strategy=signal.strategy,
+            target_position=signal.target_position
+        )
 
     def _get_current_price(self, symbol: str) -> float:
         now = datetime.now(timezone.utc)

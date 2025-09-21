@@ -37,7 +37,7 @@
               }
             ]
           },
-          "unit": "short"
+          "unit": "currencyUSD"
         },
         "overrides": []
       },
@@ -137,17 +137,17 @@
       "pluginVersion": "11.2.0",
       "targets": [
         {
-          "expr": "count(quant_signals_total{env=\"$env\"} > 0)",
+          "expr": "count(count by (trace_id) (quant_signals_total{env=\"$env\", trace_id!=\"unknown\"} > 0))",
           "legendFormat": "🚨 信号总数",
           "refId": "A"
         },
         {
-          "expr": "count(quant_orders_total{env=\"$env\", status!=\"rejected\"} > 0)",
+          "expr": "count(count by (trace_id) (quant_orders_total{env=\"$env\", status!=\"rejected\", trace_id!=\"unknown\"} > 0))",
           "legendFormat": "📝 订单总数",
           "refId": "B"
         },
         {
-          "expr": "count(quant_fills_total{env=\"$env\"} > 0)",
+          "expr": "count(count by (trace_id) (quant_fills_total{env=\"$env\", trace_id!=\"unknown\"} > 0))",
           "legendFormat": "💰 成交总数",
           "refId": "C"
         },
@@ -732,8 +732,7 @@
     },
     {
       "datasource": {
-        "type": "prometheus",
-        "uid": null
+        "type": "prometheus"
       },
       "fieldConfig": {
         "defaults": {
@@ -850,7 +849,7 @@
         "h": 8,
         "w": 24,
         "x": 0,
-        "y": 32
+        "y": 33
       },
       "id": 15,
       "options": {
@@ -865,12 +864,11 @@
         },
         "showHeader": true
       },
-      "pluginVersion": "10.1.0",
+      "pluginVersion": "11.2.0",
       "targets": [
         {
           "datasource": {
-            "type": "prometheus",
-            "uid": null
+            "type": "prometheus"
           },
           "editorMode": "code",
           "expr": "quant_signals_total{env=\"$env\",model=\"alpha158\"} > 0",
@@ -887,6 +885,7 @@
           "id": "organize",
           "options": {
             "excludeByName": {
+              "Value": true,
               "__name__": true,
               "env": true,
               "instance": true,
@@ -894,13 +893,12 @@
             },
             "indexByName": {},
             "renameByName": {
+              "score": "🎯 分数",
+              "signal_strength": "⚖️ 强度",
               "signal_type": "🎯 信号类型",
               "strategy": "📌 策略",
               "symbol": "📊 标的",
-              "score": "🎯 分数",
-              "signal_strength": "⚖️ 强度",
-              "target_position": "🎯 目标仓位",
-              "Value": "📈 信号数量"
+              "target_position": "🎯 目标仓位"
             }
           }
         }
@@ -909,8 +907,7 @@
     },
     {
       "datasource": {
-        "type": "prometheus",
-        "uid": null
+        "type": "prometheus"
       },
       "fieldConfig": {
         "defaults": {
@@ -1013,9 +1010,9 @@
       },
       "gridPos": {
         "h": 8,
-        "w": 12,
+        "w": 24,
         "x": 0,
-        "y": 40
+        "y": 41
       },
       "id": 16,
       "options": {
@@ -1030,15 +1027,14 @@
         },
         "showHeader": true
       },
-      "pluginVersion": "10.1.0",
+      "pluginVersion": "11.2.0",
       "targets": [
         {
           "datasource": {
-            "type": "prometheus",
-            "uid": null
+            "type": "prometheus"
           },
           "editorMode": "code",
-          "expr": "quant_orders_total{env=\"$env\"} > 0",
+          "expr": "max by (symbol, side, quantity, price, order_type, strategy, client_oid, trace_id) (quant_orders_total{env=\"$env\", trace_id!=\"unknown\"} > 0)",
           "format": "table",
           "instant": true,
           "legendFormat": "{{symbol}} - {{side}} - {{strategy}} - {{quantity}} - {{price}}",
@@ -1052,6 +1048,7 @@
           "id": "organize",
           "options": {
             "excludeByName": {
+              "Value": true,
               "__name__": true,
               "env": true,
               "instance": true,
@@ -1059,12 +1056,13 @@
             },
             "indexByName": {},
             "renameByName": {
+              "client_oid": "🆔 订单号",
+              "trace_id": "🎯 追踪ID",
+              "price": "💰 价格",
+              "quantity": "📦 股数",
               "side": "📝 方向",
               "strategy": "📌 策略",
-              "symbol": "📊 标的",
-              "quantity": "📦 股数",
-              "price": "💰 价格",
-              "Value": "📈 订单数量"
+              "symbol": "📊 标的"
             }
           }
         }
@@ -1073,8 +1071,7 @@
     },
     {
       "datasource": {
-        "type": "prometheus",
-        "uid": null
+        "type": "prometheus"
       },
       "fieldConfig": {
         "defaults": {
@@ -1153,9 +1150,9 @@
       },
       "gridPos": {
         "h": 8,
-        "w": 12,
-        "x": 12,
-        "y": 40
+        "w": 24,
+        "x": 0,
+        "y": 49
       },
       "id": 17,
       "options": {
@@ -1170,15 +1167,14 @@
         },
         "showHeader": true
       },
-      "pluginVersion": "10.1.0",
+      "pluginVersion": "11.2.0",
       "targets": [
         {
           "datasource": {
-            "type": "prometheus",
-            "uid": null
+            "type": "prometheus"
           },
           "editorMode": "code",
-          "expr": "quant_fills_total{env=\"$env\"} > 0",
+          "expr": "max by (symbol, side, quantity, price, strategy, client_oid, trace_id) (quant_fills_total{env=\"$env\", trace_id!=\"unknown\"} > 0)",
           "format": "table",
           "instant": true,
           "legendFormat": "{{symbol}} - {{side}} - {{strategy}} - {{quantity}} - {{price}}",
@@ -1192,6 +1188,7 @@
           "id": "organize",
           "options": {
             "excludeByName": {
+              "Value": true,
               "__name__": true,
               "env": true,
               "instance": true,
@@ -1199,12 +1196,13 @@
             },
             "indexByName": {},
             "renameByName": {
+              "client_oid": "🆔 订单号",
+              "trace_id": "🎯 追踪ID",
+              "price": "💰 价格",
+              "quantity": "📦 股数",
               "side": "📝 方向",
               "strategy": "📌 策略",
-              "symbol": "📊 标的",
-              "quantity": "📦 股数",
-              "price": "💰 价格",
-              "Value": "📈 成交数量"
+              "symbol": "📊 标的"
             }
           }
         }
@@ -1225,7 +1223,7 @@
         },
         "datasource": {
           "type": "prometheus",
-          "uid": null
+          "uid": "prometheus"
         },
         "definition": "",
         "hide": 0,
@@ -1253,7 +1251,7 @@
         },
         "datasource": {
           "type": "prometheus",
-          "uid": null
+          "uid": "prometheus"
         },
         "definition": "",
         "hide": 0,
@@ -1271,7 +1269,7 @@
       {
         "current": {
           "selected": false,
-          "text": "10分钟",
+          "text": "10m",
           "value": "10m"
         },
         "hide": 0,
@@ -1281,37 +1279,37 @@
         "options": [
           {
             "selected": true,
-            "text": "10分钟",
+            "text": "10m",
             "value": "10m"
           },
           {
             "selected": false,
-            "text": "30分钟",
+            "text": "30m",
             "value": "30m"
           },
           {
             "selected": false,
-            "text": "1小时",
+            "text": "1h",
             "value": "1h"
           },
           {
             "selected": false,
-            "text": "3小时",
+            "text": "3h",
             "value": "3h"
           },
           {
             "selected": false,
-            "text": "6小时",
+            "text": "6h",
             "value": "6h"
           },
           {
             "selected": false,
-            "text": "12小时",
+            "text": "12h",
             "value": "12h"
           },
           {
             "selected": false,
-            "text": "1天",
+            "text": "1d",
             "value": "1d"
           }
         ],
@@ -1329,6 +1327,6 @@
   "timezone": "Asia/Shanghai",
   "title": "🚀 量化交易系统综合监控 v2.0",
   "uid": "quantitative-trading-v2",
-  "version": 1,
+  "version": 14,
   "weekStart": ""
 }

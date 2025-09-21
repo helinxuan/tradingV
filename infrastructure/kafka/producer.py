@@ -14,6 +14,7 @@ from aiokafka import AIOKafkaProducer
 from kafka import KafkaProducer
 
 from configs.base import MessageEnvelope, TradingConfig
+from infrastructure.common.trace_id_generator import TraceIdGenerator
 from monitoring import Observability
 
 logger = structlog.get_logger()
@@ -85,7 +86,11 @@ class AsyncProducer:
             if self.observability:
                 current_trace_id, _ = self.observability.current_trace_and_span_id()
 
-            envelope_trace_id = trace_id or current_trace_id or uuid.uuid4().hex
+            envelope_trace_id = (
+                trace_id or 
+                current_trace_id or 
+                TraceIdGenerator.generate_service_trace_id(source or self.config.service.name)
+            )
 
             envelope = MessageEnvelope(
                 trace_id=envelope_trace_id,
@@ -253,7 +258,11 @@ class SyncProducer:
                 current_trace_id, _ = self.observability.current_trace_and_span_id()
 
             envelope = MessageEnvelope(
-                trace_id=trace_id or current_trace_id or uuid.uuid4().hex,
+                trace_id=(
+                    trace_id or 
+                    current_trace_id or 
+                    TraceIdGenerator.generate_service_trace_id(source or self.config.service.name)
+                ),
                 env=self.config.env.env,
                 source=source or self.config.service.name,
                 payload=payload,

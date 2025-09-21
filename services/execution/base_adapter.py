@@ -242,7 +242,8 @@ class BaseExecutionAdapter(ABC):
                 topic=topic,
                 payload=fill,
                 key=order.get('symbol'),
-                source=f"{self.adapter_name}_adapter"
+                source=f"{self.adapter_name}_adapter",
+                trace_id=order.get('trace_id')  # 从订单中获取 trace_id
             )
             self.last_fill_event = datetime.now(timezone.utc)
             self.last_error = None
@@ -398,6 +399,9 @@ class BaseExecutionAdapter(ABC):
             self.last_order_event = datetime.now(timezone.utc)
             self.last_error = None
 
+            # 添加 trace_id 到订单请求中
+            order_request['trace_id'] = envelope.trace_id
+
             # 检查交易是否被禁用
             if self.trading_disabled:
                 await self._reject_order(order_request, "Trading disabled by admin")
@@ -538,21 +542,19 @@ class BaseExecutionAdapter(ABC):
             "symbol": order['symbol'],
             "side": order['side'],
             "quantity": order['quantity'],
+            "price": order.get('price', 0.0),  # 包含原始订单价格
+            "order_type": order.get('order_type', 'market'),  # 包含订单类型
+            "strategy": order.get('strategy', 'unknown'),  # 包含策略信息
             "update_time": datetime.utcnow().isoformat(),
             "adapter": self.adapter_name
         }
         
-        # 根据状态选择 topic
-        if status == OrderState.FILLED:
-            topic = self.config.kafka_topics.format(
-                env=self.config.env.env,
-                topic_type='fills'
-            )
-        else:
-            topic = self.config.kafka_topics.format(
-                env=self.config.env.env,
-                topic_type='orders'
-            )
+        # 订单状态更新统一发送到 orders topic
+        # 成交信息由 _publish_fill 专门负责发送到 fills topic
+        topic = self.config.kafka_topics.format(
+            env=self.config.env.env,
+            topic_type='orders'
+        )
         
         await self.producer.send_message(
             topic=topic,

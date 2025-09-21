@@ -30,6 +30,7 @@ from qlib.contrib.data.handler import Alpha158
 
 from infrastructure.kafka.consumer import AsyncConsumer
 from infrastructure.kafka.producer import AsyncProducer
+from infrastructure.common.trace_id_generator import TraceIdGenerator
 from configs.base import TradingConfig, MessageEnvelope
 from services.common import ServiceHealthServer
 from monitoring import Observability, SLOConfig, setup_observability
@@ -302,8 +303,16 @@ class QlibOnlineService:
                         continue
 
                     feature_snapshot = self._extract_feature_snapshot(features)
+                    
+                    # 生成有意义的 trace_id
+                    meaningful_trace_id = TraceIdGenerator.generate_trading_trace_id(
+                        symbol=symbol,
+                        strategy=self.strategy_name,
+                        target_position=target_position
+                    )
+                    
                     signal_payload = {
-                        "signal_id": str(uuid.uuid4()),
+                        "signal_id": meaningful_trace_id,  # 使用有意义的 trace_id
                         "strategy": self.strategy_name,
                         "symbol": symbol,
                         "timestamp": event_time.isoformat(),

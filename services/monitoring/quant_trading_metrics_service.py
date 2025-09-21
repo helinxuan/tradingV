@@ -64,6 +64,9 @@ class QuantTradingMetricsService:
         self.config = TradingConfig.load()
         self.config.env.env = env
 
+        self.account_id = os.getenv("TRADING_ACCOUNT_ID") or self.config.env.default_account_id
+        self.user_id = os.getenv("TRADING_USER_ID") or self.config.env.default_user_id
+
         self.kafka_bootstrap_servers = [
             server.strip()
             for server in self.config.env.kafka_bootstrap_servers.split(",")
@@ -732,13 +735,13 @@ class QuantTradingMetricsService:
         try:
             order_rows = self.ch_client.execute(
                 """
-                SELECT symbol, side, order_type, strategy, status, 
+                SELECT symbol, side, order_type, strategy, status,
                        quantity, price, client_oid, trace_id, count() AS cnt
                 FROM trading.orders_unified_core
-                WHERE env = %(env)s
+                WHERE env = %(env)s AND account_id = %(account_id)s
                 GROUP BY symbol, side, order_type, strategy, status, quantity, price, client_oid, trace_id
                 """,
-                {"env": env},
+                {"env": env, "account_id": self.account_id},
             )
         except Exception as exc:  # pragma: no cover - 仅日志
             logger.warning("查询订单持久化数据失败", error=str(exc))
@@ -783,10 +786,10 @@ class QuantTradingMetricsService:
                 """
                 SELECT symbol, side, strategy, fill_quantity, fill_price, client_oid, trace_id, count() AS cnt
                 FROM trading.fills_core
-                WHERE env = %(env)s
+                WHERE env = %(env)s AND account_id = %(account_id)s
                 GROUP BY symbol, side, strategy, fill_quantity, fill_price, client_oid, trace_id
                 """,
-                {"env": env},
+                {"env": env, "account_id": self.account_id},
             )
         except Exception as exc:  # pragma: no cover - 仅日志
             logger.warning("查询成交持久化数据失败", error=str(exc))
@@ -825,8 +828,8 @@ class QuantTradingMetricsService:
         latest_position_ts = None
         try:
             ts_rows = self.ch_client.execute(
-                "SELECT max(timestamp) FROM trading.positions_snapshot WHERE env = %(env)s",
-                {"env": env},
+                "SELECT max(timestamp) FROM trading.positions_snapshot WHERE env = %(env)s AND account_id = %(account_id)s",
+                {"env": env, "account_id": self.account_id},
             )
             if ts_rows and ts_rows[0][0] is not None:
                 latest_position_ts = ts_rows[0][0]
@@ -841,9 +844,9 @@ class QuantTradingMetricsService:
                     """
                     SELECT symbol, strategy, quantity, unrealized_pnl, realized_pnl
                     FROM trading.positions_snapshot
-                    WHERE env = %(env)s AND timestamp = %(ts)s
+                    WHERE env = %(env)s AND account_id = %(account_id)s AND timestamp = %(ts)s
                     """,
-                    {"env": env, "ts": latest_position_ts},
+                    {"env": env, "account_id": self.account_id, "ts": latest_position_ts},
                 )
             except Exception as exc:  # pragma: no cover - 仅日志
                 logger.warning("查询持仓快照失败", error=str(exc))
@@ -897,11 +900,11 @@ class QuantTradingMetricsService:
                 """
                 SELECT cash_balance, total_equity, total_pnl
                 FROM trading.account_snapshot
-                WHERE env = %(env)s
+                WHERE env = %(env)s AND account_id = %(account_id)s
                 ORDER BY timestamp DESC
                 LIMIT 1
                 """,
-                {"env": env},
+                {"env": env, "account_id": self.account_id},
             )
         except Exception as exc:  # pragma: no cover - 仅日志
             logger.warning("查询账户快照失败", error=str(exc))

@@ -58,8 +58,14 @@ class MockAdapter(BaseExecutionAdapter):
     
     async def _initialize_broker_resources(self):
         """初始化模拟券商资源"""
+        account_id = os.getenv("TRADING_PAPER_ACCOUNT_ID", self.account_id)
+        user_id = os.getenv("TRADING_USER_ID", self.user_id)
+        self.account_id = account_id
+        self.user_id = user_id
+
         self.account_info = {
-            "account_id": os.getenv("TRADING_PAPER_ACCOUNT_ID", "MOCK_ACCOUNT"),
+            "account_id": account_id,
+            "user_id": user_id,
             "cash": self.initial_equity,
             "buying_power": self.initial_equity,
             "total_value": self.initial_equity,

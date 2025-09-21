@@ -20,7 +20,7 @@ from pathlib import Path
 class EnvConfig(BaseSettings):
     """环境配置"""
     env: str = Field("dev", description="运行环境: dev/paper/live")
-    
+
     # Kafka - dev环境配置
     kafka_bootstrap_servers: str = Field("192.168.0.3:9094")
     kafka_group_id_prefix: str = Field("trading")
@@ -33,6 +33,16 @@ class EnvConfig(BaseSettings):
     clickhouse_database: str = Field("trading")  # 统一数据库，包含所有业务表
     clickhouse_user: str = Field("default")
     clickhouse_password: str = Field("123456")
+
+    # 默认账户/用户信息
+    default_account_id: str = Field(
+        "paper_account",
+        description="默认交易账户ID，用于无显式账户配置时的回退",
+    )
+    default_user_id: str = Field(
+        "quant_user",
+        description="默认用户ID/所属人标识",
+    )
     
     # Tiger API - 保留用于兼容性，实际使用配置文件
     tiger_app_key: str = Field("", description="Tiger App Key")

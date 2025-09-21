@@ -105,8 +105,14 @@ class TigerAdapter(BaseExecutionAdapter):
                 raise
         else:
             # 模拟模式：初始化模拟账户
+            account_id = os.getenv("TRADING_PAPER_ACCOUNT_ID", self.account_id)
+            user_id = os.getenv("TRADING_USER_ID", self.user_id)
+            self.account_id = account_id
+            self.user_id = user_id
+
             self.account_info = {
-                "account_id": os.getenv("TRADING_PAPER_ACCOUNT_ID", "TIGER_PAPER_ACCOUNT"),
+                "account_id": account_id,
+                "user_id": user_id,
                 "cash": self.paper_initial_equity,
                 "buying_power": self.paper_initial_equity,
                 "total_value": self.paper_initial_equity,
@@ -275,8 +281,15 @@ class TigerAdapter(BaseExecutionAdapter):
             # 查询账户信息
             account = self.trade_client.get_account()
             if account:
+                account_id = getattr(account, 'account', 'unknown')
+                if account_id:
+                    self.account_id = account_id
+                user_id = getattr(account, 'user_id', None) or os.getenv("TRADING_USER_ID", self.user_id)
+                if user_id:
+                    self.user_id = str(user_id)
                 self.account_info = {
-                    "account_id": getattr(account, 'account', 'unknown'),
+                    "account_id": self.account_id,
+                    "user_id": self.user_id,
                     "cash": float(getattr(account, 'cash', 0)),
                     "buying_power": float(getattr(account, 'buying_power', 0)),
                     "total_value": float(getattr(account, 'net_liquidation', 0)),

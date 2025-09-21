@@ -66,10 +66,12 @@ class BaseExecutionAdapter(ABC):
         self.orders: Dict[str, Dict] = {}  # client_oid -> order
         self.broker_oid_map: Dict[str, str] = {}  # broker_oid -> client_oid
         self.pending_orders: Set[str] = set()
-        
+
         # 账户信息
         self.account_info: Optional[Dict] = None
-        
+        self.account_id: str = os.getenv("TRADING_ACCOUNT_ID") or config.env.default_account_id
+        self.user_id: str = os.getenv("TRADING_USER_ID") or config.env.default_user_id
+
         # 运行状态
         self.running = False
         self._monitor_task: Optional[asyncio.Task] = None
@@ -89,7 +91,29 @@ class BaseExecutionAdapter(ABC):
             env=config.env.env,
             port=port
         )
-    
+
+    def _resolve_account_id(self) -> str:
+        """Return the active trading account identifier."""
+
+        account_id = self.account_id
+        if isinstance(self.account_info, dict):
+            candidate = self.account_info.get("account_id")
+            if candidate:
+                account_id = str(candidate)
+        self.account_id = account_id
+        return account_id
+
+    def _resolve_user_id(self) -> str:
+        """Return the owner/user identifier associated with the account."""
+
+        user_id = self.user_id
+        if isinstance(self.account_info, dict):
+            candidate = self.account_info.get("user_id")
+            if candidate:
+                user_id = str(candidate)
+        self.user_id = user_id
+        return user_id
+
     async def start(self):
         """启动适配器"""
         self.last_error = None
@@ -231,6 +255,9 @@ class BaseExecutionAdapter(ABC):
             "strategy": order.get("strategy"),
             "adapter": self.adapter_name,
         }
+
+        fill["account_id"] = order.get("account_id") or self._resolve_account_id()
+        fill["user_id"] = order.get("user_id") or self._resolve_user_id()
 
         topic = self.config.kafka_topics.format(
             env=self.config.env.env,
@@ -399,6 +426,11 @@ class BaseExecutionAdapter(ABC):
             self.last_order_event = datetime.now(timezone.utc)
             self.last_error = None
 
+            account_id = order_request.get("account_id") or self._resolve_account_id()
+            user_id = order_request.get("user_id") or self._resolve_user_id()
+            order_request["account_id"] = account_id
+            order_request["user_id"] = user_id
+
             # 添加 trace_id 到订单请求中
             order_request['trace_id'] = envelope.trace_id
 
@@ -479,6 +511,8 @@ class BaseExecutionAdapter(ABC):
                 "status": OrderState.PENDING.value,
                 "submit_time": datetime.utcnow().isoformat()
             }
+            order_record["account_id"] = order_request.get("account_id") or self._resolve_account_id()
+            order_record["user_id"] = order_request.get("user_id") or self._resolve_user_id()
             self.orders[client_oid] = order_record
             self.pending_orders.add(client_oid)
 
@@ -548,7 +582,10 @@ class BaseExecutionAdapter(ABC):
             "update_time": datetime.utcnow().isoformat(),
             "adapter": self.adapter_name
         }
-        
+
+        update["account_id"] = order.get("account_id") or self._resolve_account_id()
+        update["user_id"] = order.get("user_id") or self._resolve_user_id()
+
         # 订单状态更新统一发送到 orders topic
         # 成交信息由 _publish_fill 专门负责发送到 fills topic
         topic = self.config.kafka_topics.format(

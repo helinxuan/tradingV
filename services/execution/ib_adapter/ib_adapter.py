@@ -133,8 +133,13 @@ class IBAdapter(BaseExecutionAdapter):
         """从 IB 更新账户信息"""
         if not self.ib_connected:
             # 模拟账户信息
+            account_id = "DU123456"
+            user_id = os.getenv("TRADING_USER_ID", self.user_id)
+            self.account_id = account_id
+            self.user_id = user_id
             self.account_info = {
-                "account_id": "DU123456",  # IB demo account
+                "account_id": account_id,  # IB demo account
+                "user_id": user_id,
                 "cash": 1000000.0,
                 "buying_power": 4000000.0,  # 4倍日内交易杠杆
                 "total_value": 1000000.0,

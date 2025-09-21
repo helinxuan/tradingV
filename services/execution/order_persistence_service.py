@@ -75,6 +75,8 @@ class OrderPersistenceService:
         "status",
         "strategy",
         "signal_id",
+        "account_id",
+        "user_id",
         "create_time",
         "update_time",
         "env",
@@ -92,6 +94,8 @@ class OrderPersistenceService:
         "commission",
         "fill_time",
         "strategy",
+        "account_id",
+        "user_id",
         "env",
         "trace_id",
     )
@@ -105,6 +109,8 @@ class OrderPersistenceService:
         "unrealized_pnl",
         "realized_pnl",
         "strategy",
+        "account_id",
+        "user_id",
         "env",
     )
 
@@ -116,6 +122,8 @@ class OrderPersistenceService:
         "margin_used",
         "daily_pnl",
         "total_pnl",
+        "account_id",
+        "user_id",
         "env",
     )
 
@@ -129,6 +137,8 @@ class OrderPersistenceService:
         self.config = config
         self.port = port
         self.observability = observability
+        self.account_id = os.getenv("TRADING_ACCOUNT_ID") or config.env.default_account_id
+        self.user_id = os.getenv("TRADING_USER_ID") or config.env.default_user_id
 
         self.ch_client = create_client(
             host=config.env.clickhouse_host,
@@ -265,15 +275,22 @@ class OrderPersistenceService:
 
     def _load_positions_from_db(self) -> None:
         query = """
-        SELECT symbol, quantity, avg_cost, market_value, unrealized_pnl, realized_pnl, strategy
+        SELECT symbol, quantity, avg_cost, market_value, unrealized_pnl, realized_pnl, strategy, account_id, user_id
         FROM trading.positions_snapshot
-        WHERE timestamp = (
-            SELECT max(timestamp) FROM trading.positions_snapshot
-        )
+        WHERE env = %(env)s
+          AND account_id = %(account_id)s
+          AND timestamp = (
+              SELECT max(timestamp)
+              FROM trading.positions_snapshot
+              WHERE env = %(env)s AND account_id = %(account_id)s
+          )
         """
 
         try:
-            rows = self.ch_client.execute(query)
+            rows = self.ch_client.execute(
+                query,
+                {"env": self.config.env.env, "account_id": self.account_id},
+            )
         except Exception as exc:  # pragma: no cover - defensive
             logger.warning("Failed to load previous positions", error=str(exc))
             return
@@ -290,6 +307,8 @@ class OrderPersistenceService:
                 unrealized_pnl=_safe_float(row[4]),
                 realized_pnl=_safe_float(row[5]),
                 strategy=str(row[6]) if row[6] else "default",
+                account_id=str(row[7]) if len(row) > 7 and row[7] else self.account_id,
+                user_id=str(row[8]) if len(row) > 8 and row[8] else self.user_id,
             )
             if quantity != 0:
                 self.positions[symbol] = position
@@ -301,14 +320,21 @@ class OrderPersistenceService:
         query = """
         SELECT cash_balance, total_equity, total_pnl
         FROM trading.account_snapshot
-        WHERE timestamp = (
-            SELECT max(timestamp) FROM trading.account_snapshot
-        )
+        WHERE env = %(env)s
+          AND account_id = %(account_id)s
+          AND timestamp = (
+              SELECT max(timestamp)
+              FROM trading.account_snapshot
+              WHERE env = %(env)s AND account_id = %(account_id)s
+          )
         LIMIT 1
         """
 
         try:
-            rows = self.ch_client.execute(query)
+            rows = self.ch_client.execute(
+                query,
+                {"env": self.config.env.env, "account_id": self.account_id},
+            )
         except Exception as exc:  # pragma: no cover - defensive
             logger.warning("Failed to load account snapshot", error=str(exc))
             return
@@ -354,6 +380,13 @@ class OrderPersistenceService:
         record["strategy"] = payload.get("strategy") or record.get("strategy") or "default"
         record["signal_id"] = payload.get("signal_id") or record.get("signal_id") or ""
 
+        account_id = payload.get("account_id") or record.get("account_id") or self.account_id
+        user_id = payload.get("user_id") or record.get("user_id") or self.user_id
+        self.account_id = account_id
+        self.user_id = user_id
+        record["account_id"] = account_id
+        record["user_id"] = user_id
+
         create_time_val = payload.get("create_time")
         if create_time_val is not None:
             record["create_time"] = _parse_datetime(create_time_val, envelope.event_time)
@@ -384,6 +417,8 @@ class OrderPersistenceService:
             record.get("status"),
             record.get("strategy"),
             record.get("signal_id"),
+            record.get("account_id"),
+            record.get("user_id"),
             record.get("create_time"),
             record.get("update_time"),
             record.get("env"),
@@ -410,6 +445,10 @@ class OrderPersistenceService:
 
         fill_time = _parse_datetime(payload.get("fill_time"), envelope.event_time)
         strategy = payload.get("strategy") or order.get("strategy") or "default"
+        account_id = payload.get("account_id") or order.get("account_id") or self.account_id
+        user_id = payload.get("user_id") or order.get("user_id") or self.user_id
+        self.account_id = account_id
+        self.user_id = user_id
 
         return {
             "fill_id": payload.get("fill_id")
@@ -423,6 +462,8 @@ class OrderPersistenceService:
             "commission": _safe_float(payload.get("commission"), 0.0),
             "fill_time": fill_time,
             "strategy": strategy,
+            "account_id": account_id,
+            "user_id": user_id,
             "env": envelope.env,
             "trace_id": envelope.trace_id,
         }
@@ -448,6 +489,8 @@ class OrderPersistenceService:
             _safe_float(record.get("commission")),
             record.get("fill_time"),
             record.get("strategy"),
+            record.get("account_id"),
+            record.get("user_id"),
             record.get("env"),
             record.get("trace_id"),
         )
@@ -469,6 +512,12 @@ class OrderPersistenceService:
         order.setdefault("create_time", fill_record.get("fill_time"))
         order["env"] = fill_record.get("env", self.config.env.env)
         order["trace_id"] = fill_record.get("trace_id", "")
+        account_id = fill_record.get("account_id") or order.get("account_id") or self.account_id
+        user_id = fill_record.get("user_id") or order.get("user_id") or self.user_id
+        self.account_id = account_id
+        self.user_id = user_id
+        order["account_id"] = account_id
+        order["user_id"] = user_id
 
         self.orders_state[client_oid] = order
         return order
@@ -488,7 +537,17 @@ class OrderPersistenceService:
 
         position = self.positions.get(symbol)
         if not position:
-            position = Position.empty(symbol, strategy=strategy)
+            position = Position.empty(
+                symbol,
+                strategy=strategy,
+                account_id=self.account_id,
+                user_id=self.user_id,
+            )
+        else:
+            if not position.account_id:
+                position.account_id = self.account_id
+            if not position.user_id:
+                position.user_id = self.user_id
         position.strategy = strategy
 
         realized = position.apply_fill(side, quantity, price, commission)
@@ -527,6 +586,8 @@ class OrderPersistenceService:
                     snapshot["unrealized_pnl"],
                     snapshot["realized_pnl"],
                     snapshot["strategy"],
+                    snapshot["account_id"],
+                    snapshot["user_id"],
                     snapshot["env"],
                 )
             )
@@ -543,6 +604,8 @@ class OrderPersistenceService:
                         snapshot["unrealized_pnl"],
                         snapshot["realized_pnl"],
                         snapshot["strategy"],
+                        snapshot["account_id"],
+                        snapshot["user_id"],
                         snapshot["env"],
                     )
                 )
@@ -572,6 +635,8 @@ class OrderPersistenceService:
             0.0,  # margin_used 暂无保证金模型
             float(total_pnl),  # daily_pnl 简化为总盈亏
             float(total_pnl),
+            self.account_id,
+            self.user_id,
             self.config.env.env,
         )
 

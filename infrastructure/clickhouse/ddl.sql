@@ -113,6 +113,8 @@ CREATE TABLE IF NOT EXISTS trading.orders_unified_core (
     status Enum8('pending' = 1, 'submitted' = 2, 'partial' = 3, 'filled' = 4, 'cancelled' = 5, 'rejected' = 6) COMMENT '状态',
     strategy String COMMENT '策略名称',
     signal_id String COMMENT '信号ID',
+    account_id String COMMENT '账户ID',
+    user_id String COMMENT '用户ID',
     create_time DateTime64(3, 'UTC') COMMENT '创建时间',
     update_time DateTime64(3, 'UTC') COMMENT '更新时间',
     env String COMMENT '环境标识',
@@ -136,6 +138,8 @@ CREATE TABLE IF NOT EXISTS trading.fills_core (
     commission Decimal(10, 4) COMMENT '手续费',
     fill_time DateTime64(3, 'UTC') COMMENT '成交时间',
     strategy String COMMENT '策略名称',
+    account_id String COMMENT '账户ID',
+    user_id String COMMENT '用户ID',
     env String COMMENT '环境标识',
     trace_id String COMMENT '追踪ID',
     ingest_time DateTime64(3) DEFAULT now64(3) COMMENT '摄入时间'
@@ -155,6 +159,8 @@ CREATE TABLE IF NOT EXISTS trading.positions_snapshot (
     unrealized_pnl Decimal(12, 2) COMMENT '未实现盈亏',
     realized_pnl Decimal(12, 2) COMMENT '已实现盈亏',
     strategy String COMMENT '策略名称',
+    account_id String COMMENT '账户ID',
+    user_id String COMMENT '用户ID',
     env String COMMENT '环境标识',
     ingest_time DateTime64(3) DEFAULT now64(3) COMMENT '摄入时间'
 ) ENGINE = ReplacingMergeTree(ingest_time)
@@ -172,6 +178,8 @@ CREATE TABLE IF NOT EXISTS trading.account_snapshot (
     margin_used Decimal(12, 2) COMMENT '已用保证金',
     daily_pnl Decimal(12, 2) COMMENT '日盈亏',
     total_pnl Decimal(12, 2) COMMENT '总盈亏',
+    account_id String COMMENT '账户ID',
+    user_id String COMMENT '用户ID',
     env String COMMENT '环境标识',
     ingest_time DateTime64(3) DEFAULT now64(3) COMMENT '摄入时间'
 ) ENGINE = ReplacingMergeTree(ingest_time)
@@ -236,6 +244,8 @@ SELECT
     lowerUTF8(coalesce(JSONExtractString(raw, 'payload.status'), 'pending')) AS status,
     coalesce(JSONExtractString(raw, 'payload.strategy'), 'default') AS strategy,
     coalesce(JSONExtractString(raw, 'payload.signal_id'), '') AS signal_id,
+    coalesce(JSONExtractString(raw, 'payload.account_id'), '') AS account_id,
+    coalesce(JSONExtractString(raw, 'payload.user_id'), '') AS user_id,
     coalesce(payload_create_time, envelope_event_time, now64(3)) AS create_time,
     coalesce(payload_update_time, payload_create_time, envelope_event_time, now64(3)) AS update_time,
     coalesce(JSONExtractString(raw, 'env'), '') AS env,
@@ -270,6 +280,8 @@ SELECT
     toDecimal32(ifNull(JSONExtractFloat(raw, 'payload.commission'), 0.0), 4) AS commission,
     coalesce(payload_fill_time, envelope_event_time, now64(3)) AS fill_time,
     coalesce(JSONExtractString(raw, 'payload.strategy'), 'default') AS strategy,
+    coalesce(JSONExtractString(raw, 'payload.account_id'), '') AS account_id,
+    coalesce(JSONExtractString(raw, 'payload.user_id'), '') AS user_id,
     coalesce(JSONExtractString(raw, 'env'), '') AS env,
     coalesce(JSONExtractString(raw, 'trace_id'), '') AS trace_id
 FROM trading.fills_stg

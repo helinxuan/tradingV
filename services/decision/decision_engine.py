@@ -182,6 +182,9 @@ class DecisionEngine:
         self.config = config
         self.port = port
 
+        self.account_id = os.getenv("TRADING_ACCOUNT_ID") or config.env.default_account_id
+        self.user_id = os.getenv("TRADING_USER_ID") or config.env.default_user_id
+
         self.observability = observability
 
         self.producer = AsyncProducer(config, observability=observability)
@@ -289,15 +292,22 @@ class DecisionEngine:
     async def _load_positions(self):
         """从数据库加载持仓"""
         query = """
-        SELECT symbol, quantity, avg_cost, market_value, unrealized_pnl, realized_pnl, strategy
+        SELECT symbol, quantity, avg_cost, market_value, unrealized_pnl, realized_pnl, strategy, account_id, user_id
         FROM trading.positions_snapshot
-        WHERE timestamp = (
-            SELECT max(timestamp) FROM trading.positions_snapshot
-        )
+        WHERE env = %(env)s
+          AND account_id = %(account_id)s
+          AND timestamp = (
+              SELECT max(timestamp)
+              FROM trading.positions_snapshot
+              WHERE env = %(env)s AND account_id = %(account_id)s
+          )
         """
 
         try:
-            results = self.ch_client.execute(query)
+            results = self.ch_client.execute(
+                query,
+                {"env": self.config.env.env, "account_id": self.account_id},
+            )
         except Exception as exc:
             logger.warning("Failed to load positions", error=str(exc))
             return
@@ -313,6 +323,8 @@ class DecisionEngine:
                 unrealized_pnl=float(row[4] or 0.0),
                 realized_pnl=float(row[5] or 0.0),
                 strategy=str(row[6]) if len(row) > 6 and row[6] else "default",
+                account_id=str(row[7]) if len(row) > 7 and row[7] else self.account_id,
+                user_id=str(row[8]) if len(row) > 8 and row[8] else self.user_id,
             )
             self.positions[symbol] = position
             if position.quantity != 0 and position.avg_cost > 0:
@@ -433,7 +445,13 @@ class DecisionEngine:
         signal.target_position = target_ratio
 
         current_position = self.positions.get(
-            signal.symbol, Position.empty(signal.symbol)
+            signal.symbol,
+            Position.empty(
+                signal.symbol,
+                strategy=signal.strategy,
+                account_id=self.account_id,
+                user_id=self.user_id,
+            ),
         )
 
         target_shares = target_ratio * self.total_capital / price
@@ -565,6 +583,8 @@ class DecisionEngine:
             "signal_id": intent.signal.signal_id,
             "signal_strength": intent.signal.signal_strength,
             "signal_timestamp": intent.signal.timestamp.isoformat(),
+            "account_id": self.account_id,
+            "user_id": self.user_id,
             "status": "pending",
             "create_time": now.isoformat(),
         }
@@ -733,6 +753,8 @@ class DecisionEngine:
             "reason": "stop_loss",
             "strategy": "risk_guard",
             "target_position": 0.0,
+            "account_id": self.account_id,
+            "user_id": self.user_id,
             "create_time": datetime.now(timezone.utc).isoformat(),
         }
 
@@ -769,7 +791,20 @@ class DecisionEngine:
             logger.debug("Ignored fill", symbol=symbol, side=side, quantity=quantity, price=price)
             return
 
-        position = self.positions.get(symbol, Position.empty(symbol))
+        existing_position = self.positions.get(symbol)
+        if existing_position:
+            position = existing_position
+            if not position.account_id:
+                position.account_id = self.account_id
+            if not position.user_id:
+                position.user_id = self.user_id
+        else:
+            position = Position.empty(
+                symbol,
+                strategy=fill.get("strategy") or "default",
+                account_id=self.account_id,
+                user_id=self.user_id,
+            )
         strategy = fill.get("strategy")
         if strategy:
             position.strategy = strategy

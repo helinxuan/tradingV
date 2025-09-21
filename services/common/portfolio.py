@@ -18,12 +18,26 @@ class Position:
     unrealized_pnl: float = 0.0
     realized_pnl: float = 0.0
     strategy: str = "default"
+    account_id: str = ""
+    user_id: str = ""
 
     @classmethod
-    def empty(cls, symbol: str, *, strategy: str = "default") -> "Position":
+    def empty(
+        cls,
+        symbol: str,
+        *,
+        strategy: str = "default",
+        account_id: str = "",
+        user_id: str = "",
+    ) -> "Position":
         """Factory helper that returns an empty position for the symbol."""
 
-        return cls(symbol=symbol, strategy=strategy)
+        return cls(
+            symbol=symbol,
+            strategy=strategy,
+            account_id=account_id,
+            user_id=user_id,
+        )
 
     @property
     def exposure(self) -> float:
@@ -97,6 +111,8 @@ class Position:
             "unrealized_pnl": float(self.unrealized_pnl),
             "realized_pnl": float(self.realized_pnl),
             "strategy": strategy or self.strategy or "default",
+            "account_id": self.account_id,
+            "user_id": self.user_id,
             "env": env,
         }
 

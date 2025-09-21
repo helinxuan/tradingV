@@ -560,7 +560,8 @@ class BaseExecutionAdapter(ABC):
             topic=topic,
             payload=update,
             key=order['symbol'],
-            source=f"{self.adapter_name}_adapter"
+            source=f"{self.adapter_name}_adapter",
+            trace_id=order.get('trace_id')
         )
     
     async def _admin_disable_trading(self, actor: str, reason: str):

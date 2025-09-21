@@ -378,6 +378,13 @@ class DecisionEngine:
             signal = TradeSignal.from_envelope(envelope)
             self.last_signal_time = datetime.now(timezone.utc)
             self.last_error = None
+            
+            # 调试：打印接收到的 trace_id
+            logger.info("收到信号", 
+                       symbol=signal.symbol, 
+                       strategy=signal.strategy,
+                       envelope_trace_id=envelope.trace_id,
+                       signal_id=getattr(signal, 'signal_id', 'N/A'))
         except ValueError as exc:
             self.last_error = str(exc)
             logger.error("Invalid signal received", error=str(exc))
@@ -412,6 +419,10 @@ class DecisionEngine:
 
         order = self._create_order_payload(intent)
         # 使用信号传递过来的 trace_id，保持完整的链路追踪
+        logger.info("发送订单", 
+                   symbol=signal.symbol,
+                   使用的trace_id=envelope.trace_id,
+                   client_oid=order.get('client_oid'))
         await self._send_order(order, trace_id=envelope.trace_id)
 
     def _build_order_intent(self, signal: TradeSignal, price: float) -> Optional[OrderIntent]:

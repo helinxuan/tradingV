@@ -165,7 +165,7 @@ class AsyncProducer:
                     span.set_attribute("messaging.batch_id", batch_trace_id)
 
                 for msg in messages:
-                    message_trace_id = uuid.uuid4().hex
+                    message_trace_id = TraceIdGenerator.generate_service_trace_id(source or self.config.service.name)
                     envelope = MessageEnvelope(
                         trace_id=message_trace_id,
                         env=self.config.env.env,

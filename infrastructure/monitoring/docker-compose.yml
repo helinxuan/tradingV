@@ -12,6 +12,9 @@ services:
     command:
       - '--config.file=/etc/prometheus/prometheus.yml'
       - '--storage.tsdb.retention.time=7d'
+      - '--storage.tsdb.min-block-duration=5m'
+      - '--storage.tsdb.max-block-duration=2h'
+      - '--web.enable-lifecycle'
 
   grafana:
     image: swr.cn-north-4.myhuaweicloud.com/ddn-k8s/docker.io/grafana/grafana:latest
@@ -24,6 +27,8 @@ services:
       - GF_SECURITY_ADMIN_PASSWORD=admin
       - GF_USERS_ALLOW_SIGN_UP=false
       - GF_DEFAULT_LOCALE=zh-Hans
+      - GF_LIVE_MAX_CONNECTIONS=1000
+      - GF_STREAMING_ENABLED=true
     volumes:
       - ./grafana/provisioning/datasources:/etc/grafana/provisioning/datasources:ro
       - ./grafana/dashboards.yml:/etc/grafana/provisioning/dashboards/trading.yml:ro

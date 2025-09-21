@@ -63,7 +63,7 @@ COMMENT 'Kafka摄入表：成交数据（核心）';
 -- 分钟K线核心表
 CREATE TABLE IF NOT EXISTS trading.market_bars_1m_core (
     symbol String COMMENT '股票代码',
-    timestamp DateTime64(3, 'UTC') COMMENT '时间戳',
+    timestamp DateTime COMMENT '时间戳',
     open Decimal(10, 2) COMMENT '开盘价',
     high Decimal(10, 2) COMMENT '最高价',
     low Decimal(10, 2) COMMENT '最低价',
@@ -85,7 +85,7 @@ COMMENT '分钟K线数据表';
 CREATE TABLE IF NOT EXISTS trading.signals_core (
     strategy String COMMENT '策略名称',
     symbol String COMMENT '股票代码',
-    timestamp DateTime64(3, 'UTC') COMMENT '信号时间',
+    timestamp DateTime COMMENT '信号时间',
     signal_type Enum8('long' = 1, 'short' = 2, 'close' = 3, 'hold' = 4) COMMENT '信号类型',
     signal_strength Decimal(5, 4) COMMENT '信号强度',
     target_position Decimal(5, 4) COMMENT '目标仓位',
@@ -115,8 +115,8 @@ CREATE TABLE IF NOT EXISTS trading.orders_unified_core (
     signal_id String COMMENT '信号ID',
     account_id String COMMENT '账户ID',
     user_id String COMMENT '用户ID',
-    create_time DateTime64(3, 'UTC') COMMENT '创建时间',
-    update_time DateTime64(3, 'UTC') COMMENT '更新时间',
+    create_time DateTime COMMENT '创建时间',
+    update_time DateTime COMMENT '更新时间',
     env String COMMENT '环境标识',
     trace_id String COMMENT '追踪ID',
     ingest_time DateTime64(3) DEFAULT now64(3) COMMENT '摄入时间'
@@ -136,7 +136,7 @@ CREATE TABLE IF NOT EXISTS trading.fills_core (
     fill_price Decimal(10, 2) COMMENT '成交价格',
     fill_quantity UInt32 COMMENT '成交数量',
     commission Decimal(10, 4) COMMENT '手续费',
-    fill_time DateTime64(3, 'UTC') COMMENT '成交时间',
+    fill_time DateTime COMMENT '成交时间',
     strategy String COMMENT '策略名称',
     account_id String COMMENT '账户ID',
     user_id String COMMENT '用户ID',
@@ -151,7 +151,7 @@ COMMENT '成交记录表';
 
 -- 持仓快照表
 CREATE TABLE IF NOT EXISTS trading.positions_snapshot (
-    timestamp DateTime64(3, 'UTC') COMMENT '快照时间',
+    timestamp DateTime COMMENT '快照时间',
     symbol String COMMENT '股票代码',
     quantity Int32 COMMENT '持仓数量',
     avg_cost Decimal(10, 2) COMMENT '平均成本',
@@ -171,7 +171,7 @@ COMMENT '持仓快照表';
 
 -- 账户快照表
 CREATE TABLE IF NOT EXISTS trading.account_snapshot (
-    timestamp DateTime64(3, 'UTC') COMMENT '快照时间',
+    timestamp DateTime COMMENT '快照时间',
     cash_balance Decimal(12, 2) COMMENT '现金余额',
     total_equity Decimal(12, 2) COMMENT '总权益',
     buying_power Decimal(12, 2) COMMENT '购买力',
@@ -362,9 +362,9 @@ COMMENT '日线聚合';
 -- ========================================
 
 -- 为常用查询添加跳数索引
-ALTER TABLE trading.market_bars_1m_core ADD INDEX idx_symbol_minmax (symbol) TYPE minmax GRANULARITY 4;
-ALTER TABLE trading.signals_core ADD INDEX idx_strategy_bloom (strategy) TYPE bloom_filter() GRANULARITY 4;
-ALTER TABLE trading.orders_unified_core ADD INDEX idx_status_set (status) TYPE set(10) GRANULARITY 4;
+ALTER TABLE trading.market_bars_1m_core ADD INDEX IF NOT EXISTS idx_symbol_minmax (symbol) TYPE minmax GRANULARITY 4;
+ALTER TABLE trading.signals_core ADD INDEX IF NOT EXISTS idx_strategy_bloom (strategy) TYPE bloom_filter() GRANULARITY 4;
+ALTER TABLE trading.orders_unified_core ADD INDEX IF NOT EXISTS idx_status_set (status) TYPE set(10) GRANULARITY 4;
 
 -- ========================================
 -- 6. 字典表 (Dictionaries)

@@ -91,6 +91,8 @@ class QuantTradingMetricsService:
             "orders": self.config.kafka_topics.format(env=env, topic_type="orders"),
             "fills": self.config.kafka_topics.format(env=env, topic_type="fills"),
             "market_data": self.config.kafka_topics.format(env=env, topic_type="market"),
+            "positions": self.config.kafka_topics.format(env=env, topic_type="positions"),
+            "account": self.config.kafka_topics.format(env=env, topic_type="account"),
         }
 
         # ClickHouse 客户端（用于读取持久化指标）
@@ -309,6 +311,8 @@ class QuantTradingMetricsService:
                 asyncio.create_task(self._monitor_orders()),
                 asyncio.create_task(self._monitor_fills()),
                 asyncio.create_task(self._monitor_market_data()),
+                asyncio.create_task(self._monitor_positions()),
+                asyncio.create_task(self._monitor_account()),
                 asyncio.create_task(self._monitor_services()),
                 asyncio.create_task(self._update_derived_metrics()),
                 asyncio.create_task(self._log_periodic_summary()),
@@ -316,7 +320,8 @@ class QuantTradingMetricsService:
         )
 
         if self.ch_client:
-            self._background_tasks.append(asyncio.create_task(self._monitor_persisted_state()))
+            # 启动时加载初始数据，然后依赖实时Kafka消息更新
+            await self._load_initial_state()
 
         try:
             await asyncio.gather(*self._background_tasks)
@@ -419,12 +424,24 @@ class QuantTradingMetricsService:
                                 model_version=model_version
                             ).set(feature_count)
                     
-                    # 缓存信号用于延迟计算
+                    # 缓存信号用于延迟计算 - 使用信号的实际时间戳
+                    signal_timestamp = payload.get('timestamp')
+                    if signal_timestamp:
+                        try:
+                            if isinstance(signal_timestamp, str):
+                                signal_time = datetime.fromisoformat(signal_timestamp.replace('Z', '+00:00')).replace(tzinfo=None)
+                            else:
+                                signal_time = datetime.fromtimestamp(signal_timestamp)
+                        except Exception:
+                            signal_time = datetime.now()  # 解析失败时使用当前时间
+                    else:
+                        signal_time = datetime.now()  # 没有时间戳时使用当前时间
+                        
                     signal_record = {
                         'symbol': symbol,
                         'strategy': strategy,
                         'trace_id': signal_data.get('trace_id', 'unknown'),
-                        'timestamp': datetime.now(),
+                        'timestamp': signal_time,
                         'score': score,
                         'strength': strength,
                         'signal_type': signal_type
@@ -525,13 +542,25 @@ class QuantTradingMetricsService:
                         # 更新策略统计
                         self.strategy_metrics[strategy].orders_placed += 1
                         
-                        # 缓存订单
+                        # 缓存订单 - 使用订单的实际创建时间
+                        order_create_time = payload.get('create_time')
+                        if order_create_time:
+                            try:
+                                if isinstance(order_create_time, str):
+                                    order_time = datetime.fromisoformat(order_create_time.replace('Z', '+00:00')).replace(tzinfo=None)
+                                else:
+                                    order_time = datetime.fromtimestamp(order_create_time)
+                            except Exception:
+                                order_time = datetime.now()  # 解析失败时使用当前时间
+                        else:
+                            order_time = datetime.now()  # 没有时间戳时使用当前时间
+                            
                         order_record = {
                             'symbol': symbol,
                             'side': side,
                             'strategy': strategy,
                             'client_oid': payload.get('client_oid'),
-                            'timestamp': datetime.now(),
+                            'timestamp': order_time,
                             'quantity': payload.get('quantity', 0)
                         }
                         self.order_buffer.append(order_record)
@@ -639,12 +668,24 @@ class QuantTradingMetricsService:
                     # 更新符号活动
                     self.symbol_activity[symbol]['fills'] += 1
                     
-                    # 缓存成交记录
+                    # 缓存成交记录 - 使用成交的实际时间
+                    fill_time = payload.get('fill_time')
+                    if fill_time:
+                        try:
+                            if isinstance(fill_time, str):
+                                fill_timestamp = datetime.fromisoformat(fill_time.replace('Z', '+00:00')).replace(tzinfo=None)
+                            else:
+                                fill_timestamp = datetime.fromtimestamp(fill_time)
+                        except Exception:
+                            fill_timestamp = datetime.now()  # 解析失败时使用当前时间
+                    else:
+                        fill_timestamp = datetime.now()  # 没有时间戳时使用当前时间
+                        
                     fill_record = {
                         'symbol': symbol,
                         'side': side,
                         'strategy': strategy,
-                        'timestamp': datetime.now(),
+                        'timestamp': fill_timestamp,
                         'price': fill_price,
                         'quantity': fill_quantity
                     }
@@ -711,6 +752,129 @@ class QuantTradingMetricsService:
                         
             except Exception as e:
                 logger.error("市场数据监控出错", error=str(e))
+
+    async def _monitor_positions(self):
+        """监控实时持仓更新"""
+        consumer = AIOKafkaConsumer(
+            self.topics["positions"],
+            bootstrap_servers=self.kafka_bootstrap_servers,
+            group_id=f'{self.config.env.kafka_group_id_prefix}.metrics.positions',
+            auto_offset_reset='latest',
+            value_deserializer=lambda x: json.loads(x.decode('utf-8'))
+        )
+        
+        self.consumers['positions'] = consumer
+        
+        try:
+            await consumer.start()
+            logger.info("开始监控持仓更新", topic=self.topics["positions"])
+            
+            async for message in consumer:
+                try:
+                    position_data = message.value
+                    payload = position_data.get('payload', position_data)
+                    
+                    # 提取持仓信息
+                    symbol = payload.get('symbol', 'unknown')
+                    strategy = payload.get('strategy', 'default')
+                    quantity = float(payload.get('quantity', 0.0))
+                    unrealized_pnl = float(payload.get('unrealized_pnl', 0.0))
+                    realized_pnl = float(payload.get('realized_pnl', 0.0))
+                    
+                    # 更新持仓指标
+                    side = "long" if quantity >= 0 else "short"
+                    if quantity != 0:
+                        self.position_sizes.labels(
+                            env=self.env,
+                            strategy=strategy,
+                            symbol=symbol,
+                            side=side
+                        ).set(abs(quantity))
+                    else:
+                        # 持仓为0时清零
+                        self.position_sizes.labels(
+                            env=self.env,
+                            strategy=strategy,
+                            symbol=symbol,
+                            side="long"
+                        ).set(0)
+                        self.position_sizes.labels(
+                            env=self.env,
+                            strategy=strategy,
+                            symbol=symbol,
+                            side="short"
+                        ).set(0)
+                    
+                    # 更新PnL指标
+                    total_pnl = unrealized_pnl + realized_pnl
+                    self.realtime_pnl.labels(
+                        env=self.env,
+                        strategy=strategy,
+                        symbol=symbol
+                    ).set(total_pnl)
+                    
+                    logger.debug("持仓指标已更新", 
+                               symbol=symbol, 
+                               strategy=strategy, 
+                               quantity=quantity, 
+                               pnl=total_pnl)
+                    
+                except Exception as e:
+                    logger.error("处理持仓消息时出错", error=str(e))
+                    
+        except Exception as e:
+            logger.error("持仓监控出错", error=str(e))
+
+    async def _monitor_account(self):
+        """监控实时账户更新"""
+        consumer = AIOKafkaConsumer(
+            self.topics["account"],
+            bootstrap_servers=self.kafka_bootstrap_servers,
+            group_id=f'{self.config.env.kafka_group_id_prefix}.metrics.account',
+            auto_offset_reset='latest',
+            value_deserializer=lambda x: json.loads(x.decode('utf-8'))
+        )
+        
+        self.consumers['account'] = consumer
+        
+        try:
+            await consumer.start()
+            logger.info("开始监控账户更新", topic=self.topics["account"])
+            
+            async for message in consumer:
+                try:
+                    account_data = message.value
+                    payload = account_data.get('payload', account_data)
+                    
+                    # 提取账户信息
+                    cash_balance = float(payload.get('cash_balance', 0.0))
+                    total_equity = float(payload.get('total_equity', 0.0))
+                    total_pnl = float(payload.get('total_pnl', 0.0))
+                    
+                    # 更新账户状态指标
+                    self.account_state.labels(env=self.env, metric="cash_balance").set(cash_balance)
+                    self.account_state.labels(env=self.env, metric="total_equity").set(total_equity)
+                    self.account_state.labels(env=self.env, metric="total_pnl").set(total_pnl)
+                    
+                    logger.debug("账户指标已更新", 
+                               cash_balance=cash_balance, 
+                               total_equity=total_equity, 
+                               total_pnl=total_pnl)
+                    
+                except Exception as e:
+                    logger.error("处理账户消息时出错", error=str(e))
+                    
+        except Exception as e:
+            logger.error("账户监控出错", error=str(e))
+
+    async def _load_initial_state(self):
+        """启动时从数据库加载初始状态"""
+        try:
+            logger.info("加载初始状态数据")
+            await asyncio.to_thread(self._refresh_persisted_metrics)
+            logger.info("初始状态数据加载完成")
+        except Exception as e:
+            logger.error("加载初始状态失败", error=str(e))
 
     async def _monitor_persisted_state(self):
         """定期同步 ClickHouse 中的持久化指标"""
@@ -955,7 +1119,7 @@ class QuantTradingMetricsService:
                             'error': str(e)
                         }
                 
-                await asyncio.sleep(30)  # 每30秒检查一次
+                await asyncio.sleep(10)  # 每10秒检查一次，平衡实时性和性能
 
     async def _update_derived_metrics(self):
         """更新衍生指标"""

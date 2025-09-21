@@ -16,6 +16,7 @@ import structlog
 from configs.base import MessageEnvelope, TradingConfig
 from infrastructure.clickhouse.client import create_client
 from infrastructure.kafka.consumer import AsyncConsumer
+from infrastructure.kafka.producer import AsyncProducer
 from monitoring import Observability, SLOConfig, setup_observability
 from services.common import Position, ServiceHealthServer
 
@@ -147,6 +148,9 @@ class OrderPersistenceService:
             username=config.env.clickhouse_user,
             password=config.env.clickhouse_password,
         )
+        
+        # Kafka 生产者用于发布账户和持仓更新
+        self.producer = AsyncProducer(config, observability=observability)
 
         self.order_consumer: Optional[AsyncConsumer] = None
         self.fill_consumer: Optional[AsyncConsumer] = None
@@ -192,6 +196,8 @@ class OrderPersistenceService:
             await self.fill_consumer.stop()
         if self.order_consumer:
             await self.order_consumer.stop()
+        if self.producer:
+            await self.producer.stop()
 
         if self.positions or self._closed_position_records:
             await asyncio.to_thread(self._flush_snapshots_now)
@@ -227,6 +233,7 @@ class OrderPersistenceService:
 
         await self.order_consumer.start()
         await self.fill_consumer.start()
+        await self.producer.start()
 
     async def _handle_order_event(self, envelope: MessageEnvelope) -> None:
         async with self._lock:
@@ -260,6 +267,10 @@ class OrderPersistenceService:
                 snapshot_ts = fill_record["fill_time"]
                 await asyncio.to_thread(self._persist_positions_snapshot, snapshot_ts)
                 await asyncio.to_thread(self._persist_account_snapshot, snapshot_ts)
+                
+                # 发布实时更新到Kafka
+                await self._publish_position_updates(snapshot_ts)
+                await self._publish_account_update(snapshot_ts)
 
                 self.last_fill_event = datetime.now(timezone.utc)
                 self.last_error = None
@@ -641,6 +652,81 @@ class OrderPersistenceService:
         )
 
         self._insert_rows("trading.account_snapshot", self.ACCOUNT_COLUMNS, [row])
+
+    async def _publish_position_updates(self, timestamp: datetime) -> None:
+        """发布持仓更新到Kafka"""
+        try:
+            positions_topic = self.config.kafka_topics.format(
+                env=self.config.env.env,
+                topic_type='positions'
+            )
+            
+            for symbol, position in self.positions.items():
+                if position.quantity != 0:  # 只发布非零持仓
+                    position_update = {
+                        "timestamp": timestamp.isoformat(),
+                        "symbol": symbol,
+                        "quantity": float(position.quantity),
+                        "avg_cost": float(position.avg_cost),
+                        "market_value": float(position.market_value),
+                        "unrealized_pnl": float(position.unrealized_pnl),
+                        "realized_pnl": float(position.realized_pnl),
+                        "strategy": position.strategy,
+                        "account_id": self.account_id,
+                        "user_id": self.user_id,
+                        "env": self.config.env.env,
+                    }
+                    
+                    await self.producer.send_message(
+                        topic=positions_topic,
+                        payload=position_update,
+                        key=symbol,
+                        source="order_persistence_service"
+                    )
+                    
+            logger.debug("持仓更新已发布到Kafka", 
+                        topic=positions_topic, 
+                        count=len([p for p in self.positions.values() if p.quantity != 0]))
+                        
+        except Exception as e:
+            logger.error("发布持仓更新失败", error=str(e))
+
+    async def _publish_account_update(self, timestamp: datetime) -> None:
+        """发布账户更新到Kafka"""
+        try:
+            account_topic = self.config.kafka_topics.format(
+                env=self.config.env.env,
+                topic_type='account'
+            )
+            
+            account_update = {
+                "timestamp": timestamp.isoformat(),
+                "cash_balance": float(self.cash_balance),
+                "total_equity": float(self.total_equity),
+                "buying_power": float(self.cash_balance),
+                "margin_used": 0.0,
+                "daily_pnl": float(self.total_pnl),
+                "total_pnl": float(self.total_pnl),
+                "account_id": self.account_id,
+                "user_id": self.user_id,
+                "env": self.config.env.env,
+            }
+            
+            await self.producer.send_message(
+                topic=account_topic,
+                payload=account_update,
+                key=self.account_id,
+                source="order_persistence_service"
+            )
+            
+            logger.debug("账户更新已发布到Kafka", 
+                        topic=account_topic,
+                        cash_balance=self.cash_balance,
+                        total_equity=self.total_equity,
+                        total_pnl=self.total_pnl)
+                        
+        except Exception as e:
+            logger.error("发布账户更新失败", error=str(e))
 
     def _flush_snapshots_now(self) -> None:
         now = datetime.now(timezone.utc)

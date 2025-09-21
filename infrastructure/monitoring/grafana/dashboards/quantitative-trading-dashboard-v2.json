@@ -69,21 +69,25 @@
       "targets": [
         {
           "expr": "quant_account_state{env=\"$env\", metric=\"cash_balance\"}",
+          "interval": "1s",
           "legendFormat": "💵 现金余额",
           "refId": "A"
         },
         {
           "expr": "quant_account_state{env=\"$env\", metric=\"total_equity\"}",
+          "interval": "1s",
           "legendFormat": "💎 总权益",
           "refId": "B"
         },
         {
           "expr": "quant_account_state{env=\"$env\", metric=\"total_pnl\"}",
+          "interval": "1s",
           "legendFormat": "📈 总盈亏",
           "refId": "C"
         },
         {
           "expr": "sum(quant_position_sizes{env=\"$env\"})",
+          "interval": "1s",
           "legendFormat": "📊 持仓总数",
           "refId": "D"
         }
@@ -138,26 +142,31 @@
       "targets": [
         {
           "expr": "count(count by (trace_id) (quant_signals_total{env=\"$env\", trace_id!=\"unknown\"} > 0))",
+          "interval": "1s",
           "legendFormat": "🚨 信号总数",
           "refId": "A"
         },
         {
           "expr": "count(count by (trace_id) (quant_orders_total{env=\"$env\", status!=\"rejected\", trace_id!=\"unknown\"} > 0))",
+          "interval": "1s",
           "legendFormat": "📝 订单总数",
           "refId": "B"
         },
         {
           "expr": "count(count by (trace_id) (quant_fills_total{env=\"$env\", trace_id!=\"unknown\"} > 0))",
+          "interval": "1s",
           "legendFormat": "💰 成交总数",
           "refId": "C"
         },
         {
           "expr": "count(quant_risk_blocks_total{env=\"$env\"} > 0)",
+          "interval": "1s",
           "legendFormat": "🛡️ 风控拦截",
           "refId": "D"
         },
         {
           "expr": "quant_symbols_active{env=\"$env\"}",
+          "interval": "1s",
           "legendFormat": "📈 活跃标的",
           "refId": "E"
         }
@@ -1210,7 +1219,7 @@
       "type": "table"
     }
   ],
-  "refresh": "30s",
+  "refresh": "1s",
   "schemaVersion": 39,
   "tags": [],
   "templating": {

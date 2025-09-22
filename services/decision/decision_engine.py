@@ -5,7 +5,7 @@ import asyncio
 import os
 import sys
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from typing import Any, Dict, List, Optional, Tuple
 
 import structlog
@@ -190,6 +190,7 @@ class DecisionEngine:
         self.producer = AsyncProducer(config, observability=observability)
         self.signal_consumer: Optional[AsyncConsumer] = None
         self.fill_consumer: Optional[AsyncConsumer] = None
+        self.order_consumer: Optional[AsyncConsumer] = None
         self.admin_consumer: Optional[AsyncConsumer] = None
 
         self.ch_client = create_client(
@@ -227,6 +228,7 @@ class DecisionEngine:
         self.last_fill_time: Optional[datetime] = None
         self.last_error: Optional[str] = None
         self._risk_task: Optional[asyncio.Task] = None
+        self._persistence_task: Optional[asyncio.Task] = None
         self.last_risk_check_time: Optional[datetime] = None
 
         self.health_server = ServiceHealthServer(self.port, self._health_status)
@@ -238,10 +240,21 @@ class DecisionEngine:
         self.last_error = None
         await self.producer.start()
         await self._load_positions()
+        await self._load_order_sequence()
+        await self._load_pending_orders()
+        await self._load_trading_state()
+        await self._load_order_frequency_counters()
+        await self._load_capital_state()
         await self._start_signal_consumer()
         await self._start_fill_consumer()
+        await self._start_order_consumer()
         await self._start_admin_consumer()
         self._risk_task = asyncio.create_task(self._risk_monitor_loop())
+        self._persistence_task = asyncio.create_task(self._persist_system_state_periodically())
+        
+        # 处理过期的待处理订单
+        await self._handle_stale_orders()
+        
         self.running = True
         self.start_time = datetime.now(timezone.utc)
         await self.health_server.start()
@@ -257,10 +270,19 @@ class DecisionEngine:
             except asyncio.CancelledError:
                 pass
             self._risk_task = None
+        if hasattr(self, '_persistence_task') and self._persistence_task:
+            self._persistence_task.cancel()
+            try:
+                await self._persistence_task
+            except asyncio.CancelledError:
+                pass
+            self._persistence_task = None
         if self.signal_consumer:
             await self.signal_consumer.stop()
         if self.fill_consumer:
             await self.fill_consumer.stop()
+        if self.order_consumer:
+            await self.order_consumer.stop()
         if self.admin_consumer:
             await self.admin_consumer.stop()
         await self.producer.stop()
@@ -334,6 +356,295 @@ class DecisionEngine:
         self._update_equity_metrics()
         logger.info("Loaded positions", count=len(self.positions))
 
+    async def _load_order_sequence(self):
+        """从数据库恢复订单序列号"""
+        today = datetime.now(timezone.utc).strftime('%Y%m%d')
+        query = """
+        SELECT client_oid FROM trading.orders_unified_core
+        WHERE env = %(env)s 
+          AND account_id = %(account_id)s
+          AND client_oid LIKE %(pattern)s
+        ORDER BY create_time DESC
+        LIMIT 1
+        """
+        
+        try:
+            result = self.ch_client.execute(
+                query, 
+                {
+                    "env": self.config.env.env,
+                    "account_id": self.account_id, 
+                    "pattern": f"ORD_{today}_%"
+                }
+            )
+            if result:
+                client_oid = result[0][0]
+                # 解析序列号：ORD_20250922_000123 -> 123
+                try:
+                    seq_part = client_oid.split('_')[-1]
+                    recovered_sequence = int(seq_part)
+                    self.order_sequence = recovered_sequence
+                    logger.info("恢复订单序列号", 
+                              today=today,
+                              last_client_oid=client_oid,
+                              recovered_sequence=recovered_sequence)
+                except (ValueError, IndexError) as exc:
+                    logger.warning("解析订单序列号失败", 
+                                 client_oid=client_oid, 
+                                 error=str(exc))
+            else:
+                logger.info("当日无历史订单，序列号从0开始", today=today)
+        except Exception as exc:
+            logger.warning("无法恢复订单序列号", error=str(exc))
+
+    async def _load_pending_orders(self):
+        """从数据库恢复待处理订单"""
+        query = """
+        SELECT client_oid, symbol, side, order_type, quantity, price, 
+               strategy, signal_id, status, create_time
+        FROM trading.orders_unified_core
+        WHERE env = %(env)s 
+          AND account_id = %(account_id)s
+          AND status IN ('pending', 'submitted', 'partial')
+        ORDER BY create_time DESC
+        """
+        
+        # 恢复所有未完成的订单，然后根据时间进行分类处理
+        
+        try:
+            results = self.ch_client.execute(
+                query,
+                {
+                    "env": self.config.env.env,
+                    "account_id": self.account_id
+                }
+            )
+            
+            recovered_count = 0
+            stale_count = 0
+            now = datetime.now(timezone.utc)
+            stale_threshold = now - timedelta(hours=1)  # 1小时阈值
+            
+            for row in results:
+                client_oid = row[0]
+                create_time = row[9]  # 从数据库结果中获取create_time
+                order = {
+                    "client_oid": client_oid,
+                    "symbol": row[1],
+                    "side": row[2],
+                    "order_type": row[3],
+                    "quantity": int(row[4] or 0),
+                    "price": float(row[5] or 0.0),
+                    "strategy": row[6] or "default",
+                    "signal_id": row[7] or "",
+                    "status": row[8] or "pending",
+                    "create_time": create_time.isoformat() if hasattr(create_time, 'isoformat') else str(create_time),
+                    "account_id": self.account_id,
+                    "user_id": self.user_id,
+                }
+                
+                # 所有订单都恢复，但标记过期订单
+                if create_time < stale_threshold:
+                    order["is_stale"] = True
+                    stale_count += 1
+                    logger.warning("发现过期待处理订单",
+                                 client_oid=client_oid,
+                                 symbol=order["symbol"],
+                                 create_time=order["create_time"],
+                                 age_hours=(now - create_time).total_seconds() / 3600)
+                
+                self.pending_orders[client_oid] = order
+                recovered_count += 1
+            
+            logger.info("恢复待处理订单", 
+                       total_count=recovered_count,
+                       stale_count=stale_count,
+                       fresh_count=recovered_count - stale_count)
+                       
+        except Exception as exc:
+            logger.warning("无法恢复待处理订单", error=str(exc))
+
+    async def _load_trading_state(self):
+        """从数据库恢复交易状态"""
+        query = """
+        SELECT trading_disabled, disabled_reason, disabled_by, disabled_time
+        FROM trading.system_state
+        WHERE env = %(env)s 
+          AND account_id = %(account_id)s
+        ORDER BY timestamp DESC
+        LIMIT 1
+        """
+        
+        try:
+            result = self.ch_client.execute(
+                query,
+                {
+                    "env": self.config.env.env,
+                    "account_id": self.account_id
+                }
+            )
+            
+            if result:
+                trading_disabled = bool(result[0][0])
+                disabled_reason = result[0][1] or ""
+                disabled_by = result[0][2] or ""
+                disabled_time = result[0][3]
+                
+                if trading_disabled:
+                    self.trading_disabled = True
+                    logger.warning("恢复交易禁用状态",
+                                 disabled_by=disabled_by,
+                                 disabled_reason=disabled_reason,
+                                 disabled_time=disabled_time.isoformat() if disabled_time else None)
+                else:
+                    logger.info("交易状态正常")
+            else:
+                logger.info("未找到历史交易状态，默认启用交易")
+                
+        except Exception as exc:
+            # 如果表不存在或查询失败，默认启用交易
+            logger.warning("无法恢复交易状态，默认启用", error=str(exc))
+
+    async def _load_order_frequency_counters(self):
+        """从数据库恢复订单频率计数器"""
+        now = datetime.now(timezone.utc)
+        today = now.date()
+        current_minute = now.replace(second=0, microsecond=0)
+        
+        # 恢复当日订单计数
+        daily_query = """
+        SELECT count(*) FROM trading.orders_unified_core
+        WHERE env = %(env)s 
+          AND account_id = %(account_id)s
+          AND toDate(create_time) = %(today)s
+        """
+        
+        # 恢复当前分钟订单计数
+        minute_query = """
+        SELECT count(*) FROM trading.orders_unified_core
+        WHERE env = %(env)s 
+          AND account_id = %(account_id)s
+          AND create_time >= %(minute_start)s
+          AND create_time < %(minute_end)s
+        """
+        
+        try:
+            # 当日计数
+            daily_result = self.ch_client.execute(
+                daily_query,
+                {
+                    "env": self.config.env.env,
+                    "account_id": self.account_id,
+                    "today": today
+                }
+            )
+            if daily_result:
+                self.daily_order_count = int(daily_result[0][0])
+                self.current_day = today
+            
+            # 当前分钟计数
+            minute_result = self.ch_client.execute(
+                minute_query,
+                {
+                    "env": self.config.env.env,
+                    "account_id": self.account_id,
+                    "minute_start": current_minute,
+                    "minute_end": current_minute + timedelta(minutes=1)
+                }
+            )
+            if minute_result:
+                self.minute_order_count = int(minute_result[0][0])
+                self.last_minute_reset = current_minute
+            
+            logger.info("恢复订单频率计数器",
+                       daily_count=self.daily_order_count,
+                       minute_count=self.minute_order_count,
+                       current_day=today,
+                       current_minute=current_minute.isoformat())
+                       
+        except Exception as exc:
+            logger.warning("无法恢复订单频率计数器", error=str(exc))
+
+    async def _load_capital_state(self):
+        """从数据库恢复资金状态"""
+        query = """
+        SELECT cash_balance, total_equity, total_pnl
+        FROM trading.account_snapshot
+        WHERE env = %(env)s 
+          AND account_id = %(account_id)s
+        ORDER BY timestamp DESC
+        LIMIT 1
+        """
+        
+        try:
+            result = self.ch_client.execute(
+                query,
+                {
+                    "env": self.config.env.env,
+                    "account_id": self.account_id
+                }
+            )
+            
+            if result:
+                cash_balance = float(result[0][0] or 0.0)
+                total_equity = float(result[0][1] or 0.0)
+                total_pnl = float(result[0][2] or 0.0)
+                
+                # 使用账户快照中的数据更新资金状态
+                if total_equity > 0:
+                    self.total_capital = total_equity
+                    # 重新计算可用资金
+                    self._recalculate_capital()
+                    
+                    logger.info("恢复资金状态",
+                               total_capital=self.total_capital,
+                               available_capital=self.available_capital,
+                               cash_balance=cash_balance,
+                               total_pnl=total_pnl)
+                else:
+                    logger.info("账户快照数据无效，使用默认资金", 
+                               total_equity=total_equity)
+            else:
+                logger.info("未找到账户快照，使用默认资金",
+                           default_capital=self.total_capital)
+                
+        except Exception as exc:
+            logger.warning("无法恢复资金状态", error=str(exc))
+
+    async def _handle_stale_orders(self):
+        """处理过期的待处理订单"""
+        stale_orders = [
+            (client_oid, order) for client_oid, order in self.pending_orders.items()
+            if order.get("is_stale", False)
+        ]
+        
+        if not stale_orders:
+            return
+            
+        logger.info("开始处理过期待处理订单", count=len(stale_orders))
+        
+        for client_oid, order in stale_orders:
+            try:
+                # 查询订单在broker端的最新状态
+                # 这里可以调用broker API查询订单状态
+                # 暂时先记录警告，可以后续扩展
+                
+                logger.warning("过期订单需要人工处理",
+                             client_oid=client_oid,
+                             symbol=order["symbol"],
+                             side=order["side"],
+                             quantity=order["quantity"],
+                             create_time=order["create_time"],
+                             suggestion="建议检查broker端状态并手动处理")
+                
+                # 可选：自动取消过期订单（需要谨慎）
+                # await self._cancel_stale_order(client_oid, order)
+                
+            except Exception as exc:
+                logger.error("处理过期订单失败",
+                           client_oid=client_oid,
+                           error=str(exc))
+
     async def _start_signal_consumer(self):
         """启动信号消费者"""
         if not self.signal_topics:
@@ -363,6 +674,21 @@ class DecisionEngine:
             observability=self.observability,
         )
         await self.fill_consumer.start()
+
+    async def _start_order_consumer(self):
+        """启动订单状态消费者"""
+        order_topic = self.config.kafka_topics.format(
+            env=self.config.env.env,
+            topic_type="orders",
+        )
+        self.order_consumer = AsyncConsumer(
+            self.config,
+            [order_topic],
+            "decision_engine_orders",
+            self._handle_order_status_update,
+            observability=self.observability,
+        )
+        await self.order_consumer.start()
 
     async def _start_admin_consumer(self):
         """启动管理员消费者"""
@@ -686,7 +1012,7 @@ class DecisionEngine:
 
     def _health_status(self) -> Dict[str, Any]:
         status = "healthy" if self.running else "starting"
-        if not self.signal_consumer or not self.fill_consumer:
+        if not self.signal_consumer or not self.fill_consumer or not self.order_consumer:
             status = "degraded"
         if self.last_error:
             status = "warning"
@@ -837,6 +1163,67 @@ class DecisionEngine:
             realized_pnl=realized,
         )
 
+    async def _handle_order_status_update(self, envelope: MessageEnvelope):
+        """处理订单状态更新"""
+        try:
+            payload = envelope.payload or {}
+            client_oid = payload.get("client_oid")
+            status = payload.get("status", "").lower()
+            
+            if not client_oid:
+                return
+                
+            # 只处理我们发出的订单状态更新
+            if client_oid not in self.pending_orders:
+                return
+                
+            logger.info("收到订单状态更新",
+                       client_oid=client_oid,
+                       old_status=self.pending_orders[client_oid].get("status"),
+                       new_status=status,
+                       symbol=payload.get("symbol"))
+            
+            # 更新内存中的订单状态
+            self.pending_orders[client_oid].update({
+                "status": status,
+                "update_time": datetime.now(timezone.utc).isoformat(),
+                "broker_oid": payload.get("broker_oid") or self.pending_orders[client_oid].get("broker_oid"),
+            })
+            
+            # 如果订单完成（成交、取消、拒绝），从待处理列表中移除
+            if status in {"filled", "cancelled", "rejected"}:
+                removed_order = self.pending_orders.pop(client_oid, None)
+                if removed_order:
+                    logger.info("订单从待处理列表移除",
+                               client_oid=client_oid,
+                               final_status=status,
+                               symbol=removed_order.get("symbol"),
+                               reason="订单已完成")
+                               
+                    # 如果是取消或拒绝，需要释放预占用的资金
+                    if status in {"cancelled", "rejected"}:
+                        await self._release_order_capital(removed_order)
+            
+        except Exception as exc:
+            logger.error("处理订单状态更新失败", 
+                        error=str(exc),
+                        trace_id=envelope.trace_id)
+
+    async def _release_order_capital(self, order: Dict[str, Any]):
+        """释放被取消/拒绝订单占用的资金"""
+        try:
+            if order.get("side") == "buy":
+                # 买单被取消，释放预占用资金
+                notional = float(order.get("notional", 0))
+                if notional > 0:
+                    self.available_capital += notional
+                    logger.info("释放订单占用资金",
+                               client_oid=order.get("client_oid"),
+                               released_amount=notional,
+                               new_available_capital=self.available_capital)
+        except Exception as exc:
+            logger.error("释放订单资金失败", error=str(exc))
+
     def _recalculate_capital(self):
         used_capital = sum(position.market_value for position in self.positions.values())
         self.available_capital = max(self.total_capital - used_capital, 0.0)
@@ -902,6 +1289,14 @@ class DecisionEngine:
     async def _admin_disable_trading(self, actor: str, reason: str):
         """禁用交易"""
         self.trading_disabled = True
+        
+        # 持久化交易禁用状态
+        await self._persist_trading_state(
+            trading_disabled=True,
+            disabled_reason=reason,
+            disabled_by=actor
+        )
+        
         logger.warning(
             "🚨 TRADING DISABLED by admin",
             actor=actor,
@@ -974,6 +1369,81 @@ class DecisionEngine:
                     error=str(exc),
                     actor=actor
                 )
+
+    async def _persist_trading_state(self, trading_disabled: bool, 
+                                   disabled_reason: str = "", 
+                                   disabled_by: str = ""):
+        """持久化交易状态到数据库"""
+        try:
+            # 直接插入状态记录，表结构由DDL定义
+            insert_sql = """
+            INSERT INTO trading.system_state 
+            (timestamp, env, account_id, trading_disabled, disabled_reason, disabled_by, disabled_time)
+            VALUES (%(timestamp)s, %(env)s, %(account_id)s, %(trading_disabled)s, %(disabled_reason)s, %(disabled_by)s, %(disabled_time)s)
+            """
+            
+            now = datetime.now(timezone.utc)
+            self.ch_client.execute(insert_sql, {
+                "timestamp": now,
+                "env": self.config.env.env,
+                "account_id": self.account_id,
+                "trading_disabled": 1 if trading_disabled else 0,
+                "disabled_reason": disabled_reason,
+                "disabled_by": disabled_by,
+                "disabled_time": now
+            })
+            
+            logger.info("交易状态已持久化", 
+                       trading_disabled=trading_disabled,
+                       disabled_by=disabled_by)
+                       
+        except Exception as exc:
+            logger.error("持久化交易状态失败", error=str(exc))
+
+    async def _persist_system_state_periodically(self):
+        """定期持久化系统状态"""
+        while self.running:
+            try:
+                await asyncio.sleep(300)  # 每5分钟持久化一次
+                
+                # 持久化关键指标到account_snapshot表
+                await self._persist_account_snapshot()
+                
+            except asyncio.CancelledError:
+                break
+            except Exception as exc:
+                logger.error("定期状态持久化失败", error=str(exc))
+
+    async def _persist_account_snapshot(self):
+        """持久化账户快照"""
+        try:
+            # 使用现有的表结构插入快照数据
+            insert_sql = """
+            INSERT INTO trading.account_snapshot 
+            (timestamp, cash_balance, total_equity, buying_power, margin_used, 
+             daily_pnl, total_pnl, account_id, user_id, env)
+            VALUES (%(timestamp)s, %(cash_balance)s, %(total_equity)s, %(buying_power)s, 
+                    %(margin_used)s, %(daily_pnl)s, %(total_pnl)s, %(account_id)s, 
+                    %(user_id)s, %(env)s)
+            """
+            
+            total_exposure = sum(position.market_value for position in self.positions.values())
+            
+            self.ch_client.execute(insert_sql, {
+                "timestamp": datetime.now(timezone.utc),
+                "cash_balance": self.available_capital,
+                "total_equity": self.total_capital,
+                "buying_power": self.available_capital,  # 简化为可用资金
+                "margin_used": total_exposure,  # 使用总敞口作为已用保证金
+                "daily_pnl": 0.0,  # 暂时设为0，需要更复杂的计算
+                "total_pnl": self.risk_metrics.realized_pnl,
+                "account_id": self.account_id,
+                "user_id": self.user_id,
+                "env": self.config.env.env
+            })
+            
+        except Exception as exc:
+            logger.error("持久化账户快照失败", error=str(exc))
 
 async def main():
     parser = argparse.ArgumentParser(description="Decision engine service")

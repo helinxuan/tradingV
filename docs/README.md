@@ -3,6 +3,7 @@
 ## 📋 核心文档
 
 - **[SYSTEM_STATUS.md](SYSTEM_STATUS.md)** ⭐ **系统架构与实施状态** - 完整的架构设计图对照和当前实施状态
+- **[ORDER_STATE_MANAGEMENT.md](ORDER_STATE_MANAGEMENT.md)** 🔄 **订单状态管理架构** - 订单状态同步、数据流和恢复机制详解
 
 ## 🎯 快速开始
 

@@ -15,7 +15,8 @@ import json
 import os
 import time
 import aiohttp
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
+import pytz
 from collections import defaultdict, deque
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Set, Tuple
@@ -148,6 +149,30 @@ class QuantTradingMetricsService:
         self.consumers: Dict[str, AIOKafkaConsumer] = {}
         self._background_tasks: List[asyncio.Task] = []
         
+    @staticmethod
+    def _format_event_time_label(value: Any) -> str:
+        """将各种时间输入格式化为可读的 "YYYY-MM-DD HH:MM:SS"（中国标准时间）。"""
+        try:
+            if isinstance(value, datetime):
+                dt = value
+            elif isinstance(value, (int, float)):
+                dt = datetime.fromtimestamp(value, tz=timezone.utc)
+            elif isinstance(value, str) and value:
+                text = value.strip()
+                if text.endswith('Z'):
+                    text = text[:-1] + '+00:00'
+                dt = datetime.fromisoformat(text)
+                if dt.tzinfo is None:
+                    dt = dt.replace(tzinfo=timezone.utc)
+            else:
+                dt = datetime.now(timezone.utc)
+        except Exception:
+            dt = datetime.now(timezone.utc)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        dt_cn = dt.astimezone(pytz.timezone("Asia/Shanghai"))
+        return dt_cn.strftime("%Y-%m-%d %H:%M:%S")
+        
     def _setup_prometheus_metrics(self):
         """设置Prometheus指标"""
         
@@ -155,7 +180,7 @@ class QuantTradingMetricsService:
         self.signals_total = Counter(
             'quant_signals_total',
             'Total trading signals generated',
-            ['env', 'symbol', 'strategy', 'signal_type', 'model', 'score', 'signal_strength', 'target_position', 'trace_id']
+            ['env', 'symbol', 'strategy', 'signal_type', 'model', 'score', 'signal_strength', 'target_position', 'trace_id', 'event_time']
         )
         
         self.signal_scores = Histogram(
@@ -214,13 +239,13 @@ class QuantTradingMetricsService:
         self.orders_total = Counter(
             'quant_orders_total',
             'Total orders generated',
-            ['env', 'symbol', 'side', 'order_type', 'strategy', 'status', 'quantity', 'price', 'client_oid', 'trace_id']
+            ['env', 'symbol', 'side', 'order_type', 'strategy', 'status', 'quantity', 'price', 'client_oid', 'trace_id', 'event_time']
         )
         
         self.fills_total = Counter(
             'quant_fills_total',
             'Total fills received',
-            ['env', 'symbol', 'side', 'strategy', 'quantity', 'price', 'client_oid', 'trace_id']
+            ['env', 'symbol', 'side', 'strategy', 'quantity', 'price', 'client_oid', 'trace_id', 'event_time']
         )
         
         self.execution_latency = Histogram(
@@ -369,6 +394,12 @@ class QuantTradingMetricsService:
                     
                     # 更新基础信号指标
                     model_name = payload.get('model_name', 'unknown')
+                    
+                    # 获取事件实际发生时间用作标签（格式：YYYY-MM-DD HH:MM:SS）
+                    event_time_for_label = self._format_event_time_label(
+                        signal_data.get('event_time') or payload.get('timestamp')
+                    )
+                    
                     self.signals_total.labels(
                         env=self.env,
                         symbol=symbol,
@@ -378,7 +409,8 @@ class QuantTradingMetricsService:
                         score=score_str,
                         signal_strength=strength_str,
                         target_position=target_position_str,
-                        trace_id=trace_id
+                        trace_id=trace_id,
+                        event_time=event_time_for_label
                     ).inc()
                     
                     # 信号分数分布
@@ -510,6 +542,11 @@ class QuantTradingMetricsService:
                     quantity_str = f"{quantity:.0f}" if isinstance(quantity, (int, float)) else str(quantity)
                     price_str = f"{price:.2f}" if isinstance(price, (int, float)) else str(price)
 
+                    # 获取事件实际发生时间用作标签（格式：YYYY-MM-DD HH:MM:SS）
+                    event_time_for_label = self._format_event_time_label(
+                        order_data.get('event_time') or payload.get('create_time')
+                    )
+
                     # 订单统计
                     order_labels = (
                         self.env,
@@ -529,7 +566,8 @@ class QuantTradingMetricsService:
                         quantity=quantity_str,
                         price=price_str,
                         client_oid=client_oid,
-                        trace_id=trace_id
+                        trace_id=trace_id,
+                        event_time=event_time_for_label
                     ).inc()
                     self._order_counter_totals[order_labels] += 1
                     
@@ -641,6 +679,11 @@ class QuantTradingMetricsService:
                     quantity_str = f"{fill_quantity:.0f}" if isinstance(fill_quantity, (int, float)) else str(fill_quantity)
                     price_str = f"{fill_price:.2f}" if isinstance(fill_price, (int, float)) else str(fill_price)
 
+                    # 获取事件实际发生时间用作标签（格式：YYYY-MM-DD HH:MM:SS）
+                    event_time_for_label = self._format_event_time_label(
+                        fill_data.get('event_time') or payload.get('fill_time')
+                    )
+
                     # 成交统计
                     fill_labels = (
                         self.env,
@@ -658,7 +701,8 @@ class QuantTradingMetricsService:
                         quantity=quantity_str,
                         price=price_str,
                         client_oid=client_oid,
-                        trace_id=trace_id
+                        trace_id=trace_id,
+                        event_time=event_time_for_label
                     ).inc()
                     self._fill_counter_totals[fill_labels] += 1
                     
@@ -900,7 +944,8 @@ class QuantTradingMetricsService:
             order_rows = self.ch_client.execute(
                 """
                 SELECT symbol, side, order_type, strategy, status,
-                       quantity, price, client_oid, trace_id, count() AS cnt
+                       quantity, price, client_oid, trace_id, 
+                       toString(min(create_time)) as event_time, count() AS cnt
                 FROM trading.orders_unified_core
                 WHERE env = %(env)s AND account_id = %(account_id)s
                 GROUP BY symbol, side, order_type, strategy, status, quantity, price, client_oid, trace_id
@@ -911,7 +956,7 @@ class QuantTradingMetricsService:
             logger.warning("查询订单持久化数据失败", error=str(exc))
             order_rows = []
 
-        for symbol, side, order_type, strategy, status, quantity, price, client_oid, trace_id, count in order_rows:
+        for symbol, side, order_type, strategy, status, quantity, price, client_oid, trace_id, event_time, count in order_rows:
             # 格式化数量和价格
             quantity_str = f"{quantity:.0f}" if isinstance(quantity, (int, float)) else str(quantity)
             price_str = f"{price:.2f}" if isinstance(price, (int, float)) else str(price)
@@ -940,7 +985,8 @@ class QuantTradingMetricsService:
                     quantity=labels[6],
                     price=labels[7],
                     client_oid=labels[8],
-                    trace_id=labels[9]
+                    trace_id=labels[9],
+                    event_time=event_time or "unknown"
                 ).inc(count - recorded)
                 self._order_counter_totals[labels] = count
 
@@ -948,7 +994,8 @@ class QuantTradingMetricsService:
         try:
             fill_rows = self.ch_client.execute(
                 """
-                SELECT symbol, side, strategy, fill_quantity, fill_price, client_oid, trace_id, count() AS cnt
+                SELECT symbol, side, strategy, fill_quantity, fill_price, client_oid, trace_id, 
+                       toString(min(fill_time)) as event_time, count() AS cnt
                 FROM trading.fills_core
                 WHERE env = %(env)s AND account_id = %(account_id)s
                 GROUP BY symbol, side, strategy, fill_quantity, fill_price, client_oid, trace_id
@@ -959,7 +1006,7 @@ class QuantTradingMetricsService:
             logger.warning("查询成交持久化数据失败", error=str(exc))
             fill_rows = []
 
-        for symbol, side, strategy, fill_quantity, fill_price, client_oid, trace_id, count in fill_rows:
+        for symbol, side, strategy, fill_quantity, fill_price, client_oid, trace_id, event_time, count in fill_rows:
             # 格式化数量和价格
             quantity_str = f"{fill_quantity:.0f}" if isinstance(fill_quantity, (int, float)) else str(fill_quantity)
             price_str = f"{fill_price:.2f}" if isinstance(fill_price, (int, float)) else str(fill_price)
@@ -984,7 +1031,8 @@ class QuantTradingMetricsService:
                     quantity=labels[4],
                     price=labels[5],
                     client_oid=labels[6],
-                    trace_id=labels[7]
+                    trace_id=labels[7],
+                    event_time=event_time or "unknown"
                 ).inc(count - recorded)
                 self._fill_counter_totals[labels] = count
 

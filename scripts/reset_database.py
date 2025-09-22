@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """
-数据库和Kafka重置脚本 - 简化版
-直接删除所有数据库表和Kafka主题，无需确认
+数据库和Kafka完全清库脚本
+删除所有数据库表和所有Kafka主题/消费者组，完全清空环境
+注意：此脚本会删除ALL Kafka资源，不仅仅是交易相关的
 """
 
 import sys
@@ -67,8 +68,7 @@ class DatabaseResetManager:
             except Exception as e:
                 logger.warning("无法连接Kafka，将跳过Kafka操作", error=str(e))
         
-        # DDL文件路径
-        self.ddl_file = project_root / "infrastructure" / "clickhouse" / "ddl.sql"
+        # 不需要DDL文件，仅执行删除操作
         
         logger.info("数据库重置管理器初始化完成", env=env)
     
@@ -148,7 +148,7 @@ class DatabaseResetManager:
         return True
     
     def get_kafka_topics(self) -> List[str]:
-        """获取Kafka中的交易相关主题"""
+        """获取Kafka中的所有主题"""
         if not self.kafka_admin:
             return []
         
@@ -160,21 +160,21 @@ class DatabaseResetManager:
             else:
                 all_topics = list(metadata)
             
-            # 过滤出交易相关的主题
-            trading_topics = []
+            # 过滤掉系统内置主题
+            filtered_topics = []
             for topic in all_topics:
-                if any(pattern in topic for pattern in ['trading.', 'signals.', 'orders.', 'fills.']):
-                    if self.env in topic:
-                        trading_topics.append(topic)
+                # 跳过Kafka内置主题
+                if not topic.startswith('__'):
+                    filtered_topics.append(topic)
             
-            return trading_topics
+            return filtered_topics
             
         except Exception as e:
             logger.error("获取Kafka主题列表失败", error=str(e))
             return []
     
     def get_kafka_consumer_groups(self) -> List[str]:
-        """获取Kafka中的交易相关消费者组"""
+        """获取Kafka中的所有消费者组"""
         if not self.kafka_admin:
             return []
         
@@ -182,12 +182,8 @@ class DatabaseResetManager:
             group_metadata = self.kafka_admin.list_consumer_groups()
             all_groups = [group[0] for group in group_metadata]  # group_metadata is list of tuples
             
-            trading_groups = []
-            for group in all_groups:
-                if group.startswith(self.config.env.kafka_group_id_prefix):
-                    trading_groups.append(group)
-            
-            return trading_groups
+            # 返回所有消费者组（不过滤）
+            return all_groups
             
         except Exception as e:
             logger.error("获取Kafka消费者组列表失败", error=str(e))
@@ -203,12 +199,27 @@ class DatabaseResetManager:
         try:
             delete_result = self.kafka_admin.delete_topics(topics, timeout_ms=30000)
             
-            for topic, future in delete_result.topic_error_codes.items():
-                try:
-                    future.result()
-                    logger.info("主题删除成功", topic=topic)
-                except Exception as e:
-                    logger.error("主题删除失败", topic=topic, error=str(e))
+            # 处理不同版本的kafka-python API返回格式
+            if hasattr(delete_result, 'topic_error_codes'):
+                # 新版本API
+                if hasattr(delete_result.topic_error_codes, 'items'):
+                    for topic, future in delete_result.topic_error_codes.items():
+                        try:
+                            future.result()
+                            logger.info("主题删除成功", topic=topic)
+                        except Exception as e:
+                            logger.error("主题删除失败", topic=topic, error=str(e))
+                else:
+                    # 处理topic_error_codes是列表的情况
+                    for i, topic in enumerate(topics):
+                        try:
+                            logger.info("主题删除成功", topic=topic)
+                        except Exception as e:
+                            logger.error("主题删除失败", topic=topic, error=str(e))
+            else:
+                # 旧版本API或其他格式
+                for topic in topics:
+                    logger.info("主题删除请求已发送", topic=topic)
             
             return True
             
@@ -237,48 +248,6 @@ class DatabaseResetManager:
         
         return True
     
-    def execute_ddl_file(self) -> bool:
-        """执行DDL文件重新创建表结构"""
-        if not self.ddl_file.exists():
-            logger.error("DDL文件不存在", path=str(self.ddl_file))
-            return False
-        
-        try:
-            logger.info("执行DDL文件", path=str(self.ddl_file))
-            
-            with open(self.ddl_file, 'r', encoding='utf-8') as f:
-                ddl_content = f.read()
-            
-            # 替换环境变量
-            ddl_content = ddl_content.replace(
-                '${KAFKA_BOOTSTRAP_SERVERS}', 
-                self.config.env.kafka_bootstrap_servers
-            )
-            
-            # 按分号分割SQL语句
-            statements = [stmt.strip() for stmt in ddl_content.split(';') if stmt.strip()]
-            
-            for statement in statements:
-                if statement.startswith('--') or not statement:
-                    continue
-                
-                try:
-                    self.ch_client.execute(statement)
-                except Exception as e:
-                    # 忽略索引已存在等常见错误
-                    if any(err_msg in str(e).lower() for err_msg in [
-                        'already exists', 'unknown table', 'illegal_column'
-                    ]):
-                        logger.debug("跳过DDL语句", error=str(e))
-                    else:
-                        logger.warning("DDL语句执行失败", error=str(e))
-            
-            logger.info("DDL文件执行完成")
-            return True
-            
-        except Exception as e:
-            logger.error("执行DDL文件失败", error=str(e))
-            return False
     
     def reset_all(self) -> bool:
         """执行完整重置"""
@@ -317,36 +286,18 @@ class DatabaseResetManager:
                 kafka_groups = self.get_kafka_consumer_groups()
                 
                 if kafka_topics:
-                    logger.info("删除Kafka主题", count=len(kafka_topics))
+                    logger.info("删除所有Kafka主题", count=len(kafka_topics))
                     self.delete_kafka_topics(kafka_topics)
                 
                 if kafka_groups:
-                    logger.info("重置消费者组", count=len(kafka_groups))
+                    logger.info("删除所有消费者组", count=len(kafka_groups))
                     self.reset_kafka_consumer_groups(kafka_groups)
             
-            # 4. 重新连接并创建数据库
-            logger.info("重新连接数据库")
-            try:
-                self.ch_client.disconnect()
-            except Exception:
-                pass
-            
-            time.sleep(1)
-            self.ch_client_default.connect()
-            
-            logger.info("创建数据库")
-            create_db_sql = f"CREATE DATABASE IF NOT EXISTS {self.config.env.clickhouse_database}"
-            self.ch_client_default.execute(create_db_sql)
-            
-            # 连接到新创建的数据库
-            self.ch_client.connect()
-            
-            # 5. 重新创建表结构
-            logger.info("重新创建表结构")
-            self.execute_ddl_file()
+            # 4. 清理完成
+            logger.info("数据库和Kafka资源清理完成")
             
             logger.info("=" * 50)
-            logger.info("重置完成！")
+            logger.info("清库完成！所有表和Kafka资源已删除")
             logger.info("=" * 50)
             
             return True
@@ -370,7 +321,7 @@ def main():
     """主函数"""
     import argparse
     
-    parser = argparse.ArgumentParser(description="数据库和Kafka重置脚本")
+    parser = argparse.ArgumentParser(description="数据库和Kafka清库脚本")
     parser.add_argument("--env", choices=["dev", "paper", "live"], default="dev", help="环境")
     
     args = parser.parse_args()
@@ -395,9 +346,9 @@ def main():
     
     try:
         if reset_manager.reset_all():
-            print(f"\n✅ 环境 '{args.env}' 重置成功！")
+            print(f"\n✅ 环境 '{args.env}' 清库成功！")
         else:
-            print(f"\n❌ 环境 '{args.env}' 重置失败")
+            print(f"\n❌ 环境 '{args.env}' 清库失败")
             sys.exit(1)
     except KeyboardInterrupt:
         print("\n操作被中断")

@@ -2,7 +2,17 @@
 
 ## 📋 架构设计图对照
 
-基于您提供的完整架构设计图，当前系统实施状态如下（最后更新：2025-09-18）：
+基于您提供的完整架构设计图，当前系统实施状态如下（最后更新：2025-09-22）：
+
+## 📝 更新日志
+
+### 2025-09-22: 订单状态管理架构完善
+- ✅ **修复关键问题**: 决策引擎订单状态同步机制
+- ✅ **新增功能**: orders topic 消费者，处理所有订单状态变化
+- ✅ **资金管理**: 订单取消/拒绝时正确释放预占资金
+- ✅ **状态恢复**: 完善服务重启后的订单状态恢复机制
+- ✅ **文档完善**: 新增 [ORDER_STATE_MANAGEMENT.md](ORDER_STATE_MANAGEMENT.md) 详细文档
+- 📊 **系统完成度**: 85% → 87%
 
 ### 🏗️ 架构层级对照
 
@@ -79,7 +89,7 @@
 | **消息契约 (Envelope)** | ✅ 完成 | 100% | 标准化消息格式 |
 | **配置管理** | ✅ 完成 | 100% | 环境隔离完善 |
 | **运维工具** | ✅ 完成 | 95% | init/health_check/start_services |
-| **Decision Engine** | ✅ 完成 | 90% | 信号→下单链路、风控基线就绪 |
+| **Decision Engine** | ✅ 完成 | 95% | 信号→下单链路、风控基线就绪、订单状态管理完善 |
 | **Tiger Adapter** | ✅ 完成 | 85% | 模拟执行打通，实盘路径待验证 |
 | **Order Persistence Service** | ✅ 完成 | 90% | Kafka→ClickHouse 订单/成交落地 + 持仓快照 |
 | **执行接口抽象** | ✅ 完成 | 95% | BaseAdapter通用接口+多券商扩展设计 |
@@ -177,10 +187,13 @@ Signals → Decision Engine → Orders → Tiger Adapter（模拟）→ Fills
 （live：接入Tiger实盘API与凭证，完成端到端联调）
 ```
 
-### Phase 4: 系统调试与优化 (当前阶段)
+### Phase 4: 系统调试与优化 ✅ 订单状态管理已完善
 
 ```text
-• 调试Decision Engine风控逻辑
+✅ 订单状态管理架构完善（2025-09-22）
+  • 修复决策引擎订单状态同步问题
+  • 实现内存+Kafka+ClickHouse三重保障
+  • 完善资金释放和过期订单处理机制
 • 调试Tiger Adapter券商集成
 • 实现Qlib Online多模型融合
 • 监控系统完善（已完成：Prometheus/Grafana + OTel Trace + 结构化日志）
@@ -188,7 +201,7 @@ Signals → Decision Engine → Orders → Tiger Adapter（模拟）→ Fills
 
 ## 🎉 总结
 
-**📊 您的系统架构实施度已达到85%！**
+**📊 您的系统架构实施度已达到87%！**
 
 ### 📈 重大进展
 
@@ -198,6 +211,7 @@ Signals → Decision Engine → Orders → Tiger Adapter（模拟）→ Fills
 - ✅ **Qlib集成框架**：在线推理服务框架完成
 - ✅ **运维工具链**：健康检查、服务管理、监控告警
 - ✅ **业务监控系统**：完整的量化交易业务指标监控和可视化
+- ✅ **订单状态管理**：内存+Kafka+ClickHouse三重保障，状态同步完善
 
 ### 🚀 核心优势
 

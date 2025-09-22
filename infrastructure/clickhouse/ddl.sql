@@ -188,6 +188,22 @@ ORDER BY timestamp
 TTL timestamp + INTERVAL 90 DAY
 COMMENT '账户快照表';
 
+-- 系统状态表
+CREATE TABLE IF NOT EXISTS trading.system_state (
+    timestamp DateTime COMMENT '记录时间',
+    env String COMMENT '环境标识',
+    account_id String COMMENT '账户ID',
+    trading_disabled UInt8 COMMENT '交易是否禁用 (0=启用, 1=禁用)',
+    disabled_reason String COMMENT '禁用原因',
+    disabled_by String COMMENT '禁用操作者',
+    disabled_time DateTime COMMENT '禁用时间',
+    ingest_time DateTime64(3) DEFAULT now64(3) COMMENT '摄入时间'
+) ENGINE = ReplacingMergeTree(ingest_time)
+PARTITION BY toYYYYMM(timestamp)
+ORDER BY (env, account_id, timestamp)
+TTL timestamp + INTERVAL 90 DAY
+COMMENT '系统状态表 - 记录交易开关等系统状态';
+
 -- ========================================
 -- 3. 物化视图 (Materialized Views)
 -- ========================================

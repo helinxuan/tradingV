@@ -265,11 +265,15 @@ class ClockService:
                 elif self.market_status == "pre_market":
                     # 盘前准备
                     await self._handle_pre_market(now)
+                    # 盘前也要发送定期时钟事件
+                    await self._handle_market_open(now)
                     await asyncio.sleep(60)
                     
                 elif self.market_status == "after_market":
                     # 盘后处理
                     await self._handle_after_market(now)
+                    # 盘后也要发送定期时钟事件
+                    await self._handle_market_open(now)
                     await asyncio.sleep(60)
                     
                 else:

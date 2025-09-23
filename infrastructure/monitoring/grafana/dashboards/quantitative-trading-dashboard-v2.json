@@ -650,96 +650,6 @@
       "type": "table"
     },
     {
-      "fieldConfig": {
-        "defaults": {
-          "color": {
-            "mode": "palette-classic"
-          },
-          "custom": {
-            "axisBorderShow": false,
-            "axisCenteredZero": false,
-            "axisColorMode": "text",
-            "axisLabel": "",
-            "axisPlacement": "auto",
-            "barAlignment": 0,
-            "barWidthFactor": 0.6,
-            "drawStyle": "line",
-            "fillOpacity": 10,
-            "gradientMode": "none",
-            "hideFrom": {
-              "legend": false,
-              "tooltip": false,
-              "viz": false
-            },
-            "insertNulls": false,
-            "lineInterpolation": "linear",
-            "lineWidth": 2,
-            "pointSize": 5,
-            "scaleDistribution": {
-              "type": "linear"
-            },
-            "showPoints": "never",
-            "spanNulls": false,
-            "stacking": {
-              "group": "A",
-              "mode": "none"
-            },
-            "thresholdsStyle": {
-              "mode": "off"
-            }
-          },
-          "mappings": [],
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "green",
-                "value": null
-              },
-              {
-                "color": "yellow",
-                "value": 100
-              },
-              {
-                "color": "red",
-                "value": 1000
-              }
-            ]
-          },
-          "unit": "short"
-        },
-        "overrides": []
-      },
-      "gridPos": {
-        "h": 8,
-        "w": 12,
-        "x": 12,
-        "y": 25
-      },
-      "id": 9,
-      "options": {
-        "legend": {
-          "calcs": [],
-          "displayMode": "list",
-          "placement": "bottom",
-          "showLegend": true
-        },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "none"
-        }
-      },
-      "targets": [
-        {
-          "expr": "quant_kafka_consumer_lag{env=\"$env\"}",
-          "legendFormat": "{{topic}} - {{consumer_group}}",
-          "refId": "A"
-        }
-      ],
-      "title": "⚡ Kafka消费延迟",
-      "type": "timeseries"
-    },
-    {
       "datasource": {
         "type": "prometheus"
       },
@@ -771,24 +681,32 @@
           {
             "matcher": {
               "id": "byName",
-              "options": "📊 标的"
+              "options": "⏰ 事件时间"
             },
             "properties": [
               {
                 "id": "custom.width",
-                "value": 80
+                "value": 150
+              },
+              {
+                "id": "custom.align",
+                "value": "center"
               }
             ]
           },
           {
             "matcher": {
               "id": "byName",
-              "options": "🎯 信号类型"
+              "options": "📊 标的"
             },
             "properties": [
               {
                 "id": "custom.width",
-                "value": 100
+                "value": 80
+              },
+              {
+                "id": "custom.align",
+                "value": "center"
               }
             ]
           },
@@ -800,43 +718,59 @@
             "properties": [
               {
                 "id": "custom.width",
-                "value": 120
+                "value": 100
+              },
+              {
+                "id": "custom.align",
+                "value": "center"
               }
             ]
           },
           {
             "matcher": {
               "id": "byName",
-              "options": "📈 信号数量"
+              "options": "📡 信号类型"
             },
             "properties": [
               {
                 "id": "custom.width",
                 "value": 100
+              },
+              {
+                "id": "custom.align",
+                "value": "center"
               }
             ]
           },
           {
             "matcher": {
               "id": "byName",
-              "options": "🎯 分数"
+              "options": "📊 分数"
             },
             "properties": [
               {
                 "id": "custom.width",
                 "value": 100
+              },
+              {
+                "id": "custom.align",
+                "value": "center"
               }
             ]
           },
           {
             "matcher": {
               "id": "byName",
-              "options": "⚖️ 强度"
+              "options": "⚡ 强度"
             },
             "properties": [
               {
                 "id": "custom.width",
-                "value": 80
+                "value": 100
+              },
+              {
+                "id": "custom.align",
+                "value": "center"
               }
             ]
           },
@@ -849,6 +783,26 @@
               {
                 "id": "custom.width",
                 "value": 120
+              },
+              {
+                "id": "custom.align",
+                "value": "center"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "🎯 追踪ID"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 200
+              },
+              {
+                "id": "custom.align",
+                "value": "left"
               }
             ]
           }
@@ -856,9 +810,9 @@
       },
       "gridPos": {
         "h": 8,
-        "w": 24,
-        "x": 0,
-        "y": 33
+        "w": 12,
+        "x": 12,
+        "y": 25
       },
       "id": 15,
       "options": {
@@ -894,22 +848,32 @@
           "id": "organize",
           "options": {
             "excludeByName": {
+              "Time": true,
               "Value": true,
               "__name__": true,
               "env": true,
               "instance": true,
-              "job": true,
-              "Time": true
+              "job": true
             },
-            "indexByName": {},
+            "indexByName": {
+              "event_time": 0,
+              "score": 4,
+              "signal_strength": 5,
+              "signal_type": 3,
+              "strategy": 2,
+              "symbol": 1,
+              "target_position": 6,
+              "trace_id": 7
+            },
             "renameByName": {
               "event_time": "⏰ 事件时间",
-              "score": "🎯 分数",
-              "signal_strength": "⚖️ 强度",
-              "signal_type": "🎯 信号类型",
+              "score": "📊 分数",
+              "signal_strength": "⚡ 强度",
+              "signal_type": "📡 信号类型",
               "strategy": "📌 策略",
               "symbol": "📊 标的",
-              "target_position": "🎯 目标仓位"
+              "target_position": "🎯 目标仓位",
+              "trace_id": "🎯 追踪ID"
             }
           }
         }
@@ -948,24 +912,32 @@
           {
             "matcher": {
               "id": "byName",
-              "options": "📊 标的"
+              "options": "⏰ 事件时间"
             },
             "properties": [
               {
                 "id": "custom.width",
-                "value": 80
+                "value": 150
+              },
+              {
+                "id": "custom.align",
+                "value": "center"
               }
             ]
           },
           {
             "matcher": {
               "id": "byName",
-              "options": "📝 方向"
+              "options": "📊 标的"
             },
             "properties": [
               {
                 "id": "custom.width",
-                "value": 70
+                "value": 80
+              },
+              {
+                "id": "custom.align",
+                "value": "center"
               }
             ]
           },
@@ -977,19 +949,27 @@
             "properties": [
               {
                 "id": "custom.width",
-                "value": 120
+                "value": 100
+              },
+              {
+                "id": "custom.align",
+                "value": "center"
               }
             ]
           },
           {
             "matcher": {
               "id": "byName",
-              "options": "📈 订单数量"
+              "options": "📝 方向"
             },
             "properties": [
               {
                 "id": "custom.width",
-                "value": 100
+                "value": 80
+              },
+              {
+                "id": "custom.align",
+                "value": "center"
               }
             ]
           },
@@ -1001,7 +981,11 @@
             "properties": [
               {
                 "id": "custom.width",
-                "value": 80
+                "value": 100
+              },
+              {
+                "id": "custom.align",
+                "value": "right"
               }
             ]
           },
@@ -1014,6 +998,42 @@
               {
                 "id": "custom.width",
                 "value": 100
+              },
+              {
+                "id": "custom.align",
+                "value": "right"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "🆔 订单号"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 160
+              },
+              {
+                "id": "custom.align",
+                "value": "left"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "🎯 追踪ID"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 200
+              },
+              {
+                "id": "custom.align",
+                "value": "left"
               }
             ]
           }
@@ -1023,7 +1043,7 @@
         "h": 8,
         "w": 24,
         "x": 0,
-        "y": 41
+        "y": 33
       },
       "id": 16,
       "options": {
@@ -1059,17 +1079,26 @@
           "id": "organize",
           "options": {
             "excludeByName": {
+              "Time": true,
               "Value": true,
               "__name__": true,
               "env": true,
               "instance": true,
-              "job": true,
-              "Time": true
+              "job": true
             },
-            "indexByName": {},
+            "indexByName": {
+              "client_oid": 6,
+              "event_time": 0,
+              "price": 5,
+              "quantity": 4,
+              "side": 3,
+              "strategy": 2,
+              "symbol": 1,
+              "trace_id": 7
+            },
             "renameByName": {
-              "event_time": "⏰ 事件时间",
               "client_oid": "🆔 订单号",
+              "event_time": "⏰ 事件时间",
               "price": "💰 价格",
               "quantity": "📦 股数",
               "side": "📝 方向",
@@ -1114,24 +1143,32 @@
           {
             "matcher": {
               "id": "byName",
-              "options": "📊 标的"
+              "options": "⏰ 事件时间"
             },
             "properties": [
               {
                 "id": "custom.width",
-                "value": 80
+                "value": 150
+              },
+              {
+                "id": "custom.align",
+                "value": "center"
               }
             ]
           },
           {
             "matcher": {
               "id": "byName",
-              "options": "📝 方向"
+              "options": "📊 标的"
             },
             "properties": [
               {
                 "id": "custom.width",
-                "value": 70
+                "value": 80
+              },
+              {
+                "id": "custom.align",
+                "value": "center"
               }
             ]
           },
@@ -1143,19 +1180,91 @@
             "properties": [
               {
                 "id": "custom.width",
-                "value": 120
+                "value": 100
+              },
+              {
+                "id": "custom.align",
+                "value": "center"
               }
             ]
           },
           {
             "matcher": {
               "id": "byName",
-              "options": "📈 成交数量"
+              "options": "📝 方向"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 80
+              },
+              {
+                "id": "custom.align",
+                "value": "center"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "📦 股数"
             },
             "properties": [
               {
                 "id": "custom.width",
                 "value": 100
+              },
+              {
+                "id": "custom.align",
+                "value": "right"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "💰 价格"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 100
+              },
+              {
+                "id": "custom.align",
+                "value": "right"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "🆔 订单号"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 160
+              },
+              {
+                "id": "custom.align",
+                "value": "left"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "🎯 追踪ID"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 200
+              },
+              {
+                "id": "custom.align",
+                "value": "left"
               }
             ]
           }
@@ -1165,7 +1274,7 @@
         "h": 8,
         "w": 24,
         "x": 0,
-        "y": 49
+        "y": 41
       },
       "id": 17,
       "options": {
@@ -1187,7 +1296,7 @@
             "type": "prometheus"
           },
           "editorMode": "code",
-          "expr": "max by (symbol, side, quantity, price, strategy, client_oid, trace_id, event_time) (quant_fills_total{env=\"$env\", trace_id!=\"unknown\"} > 0)",
+          "expr": "max by (symbol, side, quantity, price, order_type, strategy, client_oid, trace_id, event_time) (quant_fills_total{env=\"$env\", trace_id!=\"unknown\"} > 0)",
           "format": "table",
           "instant": true,
           "legendFormat": "{{event_time}} - {{symbol}} - {{side}} - {{strategy}}",
@@ -1201,17 +1310,26 @@
           "id": "organize",
           "options": {
             "excludeByName": {
+              "Time": true,
               "Value": true,
               "__name__": true,
               "env": true,
               "instance": true,
-              "job": true,
-              "Time": true
+              "job": true
             },
-            "indexByName": {},
+            "indexByName": {
+              "client_oid": 6,
+              "event_time": 0,
+              "price": 5,
+              "quantity": 4,
+              "side": 3,
+              "strategy": 2,
+              "symbol": 1,
+              "trace_id": 7
+            },
             "renameByName": {
-              "event_time": "⏰ 事件时间",
               "client_oid": "🆔 订单号",
+              "event_time": "⏰ 事件时间",
               "price": "💰 价格",
               "quantity": "📦 股数",
               "side": "📝 方向",
@@ -1225,7 +1343,7 @@
       "type": "table"
     }
   ],
-  "refresh": "1s",
+  "refresh": "5s",
   "schemaVersion": 39,
   "tags": [],
   "templating": {
@@ -1342,6 +1460,6 @@
   "timezone": "Asia/Shanghai",
   "title": "🚀 量化交易系统综合监控 v2.0",
   "uid": "quantitative-trading-v2",
-  "version": 14,
+  "version": 3,
   "weekStart": ""
 }

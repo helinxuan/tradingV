@@ -141,25 +141,25 @@
       "pluginVersion": "11.2.0",
       "targets": [
         {
-          "expr": "count(count by (trace_id) (quant_signals_total{env=\"$env\", trace_id!=\"unknown\"} > 0))",
+          "expr": "count(quant_signals_event_time{env=\"$env\"} and (time() * 1000 - quant_signals_event_time{env=\"$env\"} <= $__range_s * 1000))",
           "interval": "1s",
           "legendFormat": "🚨 信号总数",
           "refId": "A"
         },
         {
-          "expr": "count(count by (trace_id) (quant_orders_total{env=\"$env\", status!=\"rejected\", trace_id!=\"unknown\"} > 0))",
+          "expr": "count(quant_orders_event_time{env=\"$env\"} and (time() * 1000 - quant_orders_event_time{env=\"$env\"} <= $__range_s * 1000))",
           "interval": "1s",
           "legendFormat": "📝 订单总数",
           "refId": "B"
         },
         {
-          "expr": "count(count by (trace_id) (quant_fills_total{env=\"$env\", trace_id!=\"unknown\"} > 0))",
+          "expr": "count(quant_fills_event_time{env=\"$env\"} and (time() * 1000 - quant_fills_event_time{env=\"$env\"} <= $__range_s * 1000))",
           "interval": "1s",
           "legendFormat": "💰 成交总数",
           "refId": "C"
         },
         {
-          "expr": "count(quant_risk_blocks_total{env=\"$env\"} > 0)",
+          "expr": "count(increase(quant_risk_blocks_total{env=\"$env\"}[$__range]) > 0)",
           "interval": "1s",
           "legendFormat": "🛡️ 风控拦截",
           "refId": "D"
@@ -686,11 +686,15 @@
             "properties": [
               {
                 "id": "custom.width",
-                "value": 150
+                "value": 180
               },
               {
                 "id": "custom.align",
                 "value": "center"
+              },
+              {
+                "id": "unit",
+                "value": "dateTimeAsIso"
               }
             ]
           },
@@ -834,29 +838,28 @@
             "type": "prometheus"
           },
           "editorMode": "code",
-          "expr": "quant_signals_total{env=\"$env\",model=\"alpha158\"} > 0",
+          "expr": "quant_signals_event_time{env=\"$env\",model=\"alpha158\"} and (time() * 1000 - quant_signals_event_time{env=\"$env\",model=\"alpha158\"} <= $__range_s * 1000)",
           "format": "table",
           "instant": true,
-          "legendFormat": "{{event_time}} - {{symbol}} - {{signal_type}} - {{strategy}}",
+          "legendFormat": "{{symbol}} - {{signal_type}} - {{strategy}}",
           "range": false,
           "refId": "A"
         }
       ],
-      "title": "📡 最近信号记录 (${time_window:text}内)",
+      "title": "📡 最近信号记录",
       "transformations": [
         {
           "id": "organize",
           "options": {
             "excludeByName": {
               "Time": true,
-              "Value": true,
               "__name__": true,
               "env": true,
               "instance": true,
               "job": true
             },
             "indexByName": {
-              "event_time": 0,
+              "Value": 0,
               "score": 4,
               "signal_strength": 5,
               "signal_type": 3,
@@ -866,7 +869,7 @@
               "trace_id": 7
             },
             "renameByName": {
-              "event_time": "⏰ 事件时间",
+              "Value": "⏰ 事件时间",
               "score": "📊 分数",
               "signal_strength": "⚡ 强度",
               "signal_type": "📡 信号类型",
@@ -914,7 +917,7 @@
               "id": "byName",
               "options": "⏰ 事件时间"
             },
-            "properties": [
+             "properties": [
               {
                 "id": "custom.width",
                 "value": 150
@@ -922,7 +925,11 @@
               {
                 "id": "custom.align",
                 "value": "center"
-              }
+               },
+               {
+                 "id": "unit",
+                 "value": "dateTimeAsIso"
+               }
             ]
           },
           {
@@ -961,6 +968,22 @@
             "matcher": {
               "id": "byName",
               "options": "📝 方向"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 80
+              },
+              {
+                "id": "custom.align",
+                "value": "center"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "🏷️ 类型"
             },
             "properties": [
               {
@@ -1065,22 +1088,21 @@
             "type": "prometheus"
           },
           "editorMode": "code",
-          "expr": "max by (symbol, side, quantity, price, order_type, strategy, client_oid, trace_id, event_time) (quant_orders_total{env=\"$env\", trace_id!=\"unknown\"} > 0)",
+          "expr": "quant_orders_event_time{env=\"$env\"} and (time() * 1000 - quant_orders_event_time{env=\"$env\"} <= $__range_s * 1000)",
           "format": "table",
           "instant": true,
-          "legendFormat": "{{event_time}} - {{symbol}} - {{side}} - {{strategy}}",
+          "legendFormat": "{{symbol}} - {{side}} - {{strategy}}",
           "range": false,
           "refId": "A"
         }
       ],
-      "title": "📝 最近订单记录 (${time_window:text}内)",
+      "title": "📝 最近订单记录",
       "transformations": [
         {
           "id": "organize",
           "options": {
             "excludeByName": {
               "Time": true,
-              "Value": true,
               "__name__": true,
               "env": true,
               "instance": true,
@@ -1088,9 +1110,10 @@
             },
             "indexByName": {
               "client_oid": 6,
-              "event_time": 0,
-              "price": 5,
-              "quantity": 4,
+              "Value": 0,
+              "order_type": 4,
+              "price": 6,
+              "quantity": 5,
               "side": 3,
               "strategy": 2,
               "symbol": 1,
@@ -1098,7 +1121,8 @@
             },
             "renameByName": {
               "client_oid": "🆔 订单号",
-              "event_time": "⏰ 事件时间",
+              "Value": "⏰ 事件时间",
+              "order_type": "🏷️ 类型",
               "price": "💰 价格",
               "quantity": "📦 股数",
               "side": "📝 方向",
@@ -1153,7 +1177,11 @@
               {
                 "id": "custom.align",
                 "value": "center"
-              }
+               },
+               {
+                 "id": "unit",
+                 "value": "dateTimeAsIso"
+               }
             ]
           },
           {
@@ -1192,6 +1220,22 @@
             "matcher": {
               "id": "byName",
               "options": "📝 方向"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 80
+              },
+              {
+                "id": "custom.align",
+                "value": "center"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "🏷️ 类型"
             },
             "properties": [
               {
@@ -1296,22 +1340,21 @@
             "type": "prometheus"
           },
           "editorMode": "code",
-          "expr": "max by (symbol, side, quantity, price, order_type, strategy, client_oid, trace_id, event_time) (quant_fills_total{env=\"$env\", trace_id!=\"unknown\"} > 0)",
+          "expr": "quant_fills_event_time{env=\"$env\"} and (time() * 1000 - quant_fills_event_time{env=\"$env\"} <= $__range_s * 1000)",
           "format": "table",
           "instant": true,
-          "legendFormat": "{{event_time}} - {{symbol}} - {{side}} - {{strategy}}",
+          "legendFormat": "{{symbol}} - {{side}} - {{strategy}}",
           "range": false,
           "refId": "A"
         }
       ],
-      "title": "💰 最近成交记录 (${time_window:text}内)",
+      "title": "💰 最近成交记录",
       "transformations": [
         {
           "id": "organize",
           "options": {
             "excludeByName": {
               "Time": true,
-              "Value": true,
               "__name__": true,
               "env": true,
               "instance": true,
@@ -1319,9 +1362,10 @@
             },
             "indexByName": {
               "client_oid": 6,
-              "event_time": 0,
-              "price": 5,
-              "quantity": 4,
+              "Value": 0,
+              "order_type": 4,
+              "price": 6,
+              "quantity": 5,
               "side": 3,
               "strategy": 2,
               "symbol": 1,
@@ -1329,7 +1373,8 @@
             },
             "renameByName": {
               "client_oid": "🆔 订单号",
-              "event_time": "⏰ 事件时间",
+              "Value": "⏰ 事件时间",
+              "order_type": "🏷️ 类型",
               "price": "💰 价格",
               "quantity": "📦 股数",
               "side": "📝 方向",
@@ -1398,57 +1443,6 @@
         "skipUrlSync": false,
         "sort": 0,
         "type": "query"
-      },
-      {
-        "current": {
-          "selected": false,
-          "text": "10m",
-          "value": "10m"
-        },
-        "hide": 0,
-        "includeAll": false,
-        "multi": false,
-        "name": "time_window",
-        "options": [
-          {
-            "selected": true,
-            "text": "10m",
-            "value": "10m"
-          },
-          {
-            "selected": false,
-            "text": "30m",
-            "value": "30m"
-          },
-          {
-            "selected": false,
-            "text": "1h",
-            "value": "1h"
-          },
-          {
-            "selected": false,
-            "text": "3h",
-            "value": "3h"
-          },
-          {
-            "selected": false,
-            "text": "6h",
-            "value": "6h"
-          },
-          {
-            "selected": false,
-            "text": "12h",
-            "value": "12h"
-          },
-          {
-            "selected": false,
-            "text": "1d",
-            "value": "1d"
-          }
-        ],
-        "query": "10m,30m,1h,3h,6h,12h,1d",
-        "skipUrlSync": false,
-        "type": "custom"
       }
     ]
   },

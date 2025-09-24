@@ -68,24 +68,54 @@ docker compose -f infrastructure/monitoring/docker-compose.yml up -d
 python scripts/start_services.py --env dev
 ```
 
-**监控服务**：
-- **Prometheus**: http://localhost:9090 - 指标收集与存储
+**监控架构**：
+- **基础设施监控**: Prometheus + Grafana + Docker Compose 自动部署
+- **业务监控服务**: 专业量化交易指标收集和分析
+- **可观测性框架**: 统一的日志、指标、链路追踪
+
+**监控服务访问**：
+- **Prometheus**: http://localhost:9091 - 指标收集与存储（注意端口9091）
 - **Grafana**: http://localhost:3000 - 可视化仪表板（默认账号 `admin/admin`）
 - **业务监控服务**: http://localhost:9007/metrics - 量化交易业务指标
 
-**监控端口**：
-- 系统指标：各服务的 HTTP 端口 + 1000（clock → `9001`、mock → `9002`、qlib → `9003`、decision → `9004`、tiger → `9005`）
-- 业务指标：`quant_trading_metrics` → `9007`
+**监控端点分布**：
+- **系统指标**：各服务 HTTP 端口 + 1000（clock → `9001`、mock → `9002`、qlib → `9003`、decision → `9004`、tiger → `9005`、persistence → `9006`）
+- **业务指标**：`quant_trading_metrics` → `9007`
 
-**监控功能**：
-- **系统监控**: 服务健康、性能指标、资源使用
-- **业务监控**: 信号生成、订单执行、成交处理、转换率、实时P&L
-- **链路追踪**: OpenTelemetry 分布式追踪，trace_id 贯穿全链路
-- **结构化日志**: 所有服务日志汇总到 `logs/centralized.log`，包含 `trace_id`/`span_id`/`service`
+**完整监控功能**：
+
+1. **系统级监控**
+   - 服务健康状态检查（每10秒自动检测）
+   - Kafka消费者延迟和吞吐量
+   - 端到端消息延迟（SLO：< 5秒）
+   - 服务运行时间和错误率
+
+2. **业务级监控**
+   - **信号监控**：信号生成数量、质量分布、模型置信度
+   - **订单监控**：订单下单成功率、执行延迟、状态分布
+   - **成交监控**：成交率、价格滑点、执行质量
+   - **风险监控**：风控拦截率、仓位监控、实时P&L
+   - **转换率分析**：信号→订单、订单→成交转换效率
+
+3. **可观测性框架**
+   - **分布式追踪**：OpenTelemetry 实现，trace_id 贯穿全链路
+   - **结构化日志**：统一格式，汇总到 `logs/centralized.log`
+   - **SLO监控**：延迟、错误率、消费者延迟等关键指标阈值告警
+
+4. **数据持久化**
+   - **实时流处理**：Kafka 消息实时监控
+   - **历史数据回填**：ClickHouse 持久化数据定期同步
+   - **指标缓存**：内存缓冲区优化性能
 
 **Grafana 仪表板**：
-- 量化交易监控面板：实时业务指标、转换率分析、风险监控
-- 系统可观测性面板：服务健康、性能指标、链路追踪
+- **量化交易监控面板**：50+ 专业业务指标，包含信号质量、执行效率、风险状况
+- **系统可观测性面板**：服务健康、性能指标、链路追踪可视化
+
+**监控配置特性**：
+- **中文本地化**：Grafana 界面支持中文
+- **高频采集**：1秒采集间隔，支持高频交易监控
+- **数据保留**：Prometheus 7天数据保留，支持历史分析
+- **自动发现**：Docker 网络自动服务发现
 
 > 若在 Linux 环境中无法访问 `host.docker.internal`，请将 `infrastructure/monitoring/prometheus.yml` 中的目标地址替换为宿主机实际 IP。
 
@@ -356,6 +386,8 @@ python research/offline/train_and_export.py
 ## 📚 文档链接
 
 - [系统架构与实施状态](docs/SYSTEM_STATUS.md) ⭐ **核心文档**
+- [监控系统使用指南](docs/MONITORING_GUIDE.md) 📊 **监控专题**
+- [订单状态管理](docs/ORDER_STATE_MANAGEMENT.md) 📋 **订单管理**
 
 ## 🤝 贡献指南
 

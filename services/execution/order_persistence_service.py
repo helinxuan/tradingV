@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import json
 import os
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Sequence, Tuple
@@ -101,6 +102,27 @@ class OrderPersistenceService:
         "trace_id",
     )
 
+    RISK_COLUMNS: Sequence[str] = (
+        "event_id",
+        "event_time",
+        "symbol",
+        "strategy",
+        "side",
+        "order_quantity",
+        "notional",
+        "reason_code",
+        "reason",
+        "context",
+        "signal_id",
+        "signal_strength",
+        "target_position",
+        "signal_time",
+        "account_id",
+        "user_id",
+        "env",
+        "trace_id",
+    )
+
     POSITION_COLUMNS: Sequence[str] = (
         "timestamp",
         "symbol",
@@ -154,6 +176,7 @@ class OrderPersistenceService:
 
         self.order_consumer: Optional[AsyncConsumer] = None
         self.fill_consumer: Optional[AsyncConsumer] = None
+        self.risk_consumer: Optional[AsyncConsumer] = None
 
         self.orders_state: Dict[str, Dict[str, Any]] = {}
         self.positions: Dict[str, Position] = {}
@@ -167,6 +190,7 @@ class OrderPersistenceService:
 
         self.last_order_event: Optional[datetime] = None
         self.last_fill_event: Optional[datetime] = None
+        self.last_risk_event: Optional[datetime] = None
         self.last_snapshot_time: Optional[datetime] = None
         self.last_error: Optional[str] = None
 
@@ -196,6 +220,8 @@ class OrderPersistenceService:
             await self.fill_consumer.stop()
         if self.order_consumer:
             await self.order_consumer.stop()
+        if self.risk_consumer:
+            await self.risk_consumer.stop()
         if self.producer:
             await self.producer.stop()
 
@@ -215,6 +241,10 @@ class OrderPersistenceService:
             env=self.config.env.env,
             topic_type="fills",
         )
+        risk_topic = self.config.kafka_topics.format(
+            env=self.config.env.env,
+            topic_type="risk",
+        )
 
         self.order_consumer = AsyncConsumer(
             self.config,
@@ -230,9 +260,17 @@ class OrderPersistenceService:
             self._handle_fill_event,
             observability=self.observability,
         )
+        self.risk_consumer = AsyncConsumer(
+            self.config,
+            [risk_topic],
+            "order_persistence_risk",
+            self._handle_risk_event,
+            observability=self.observability,
+        )
 
         await self.order_consumer.start()
         await self.fill_consumer.start()
+        await self.risk_consumer.start()
         await self.producer.start()
 
     async def _handle_order_event(self, envelope: MessageEnvelope) -> None:
@@ -277,6 +315,20 @@ class OrderPersistenceService:
             except Exception as exc:  # pragma: no cover - defensive
                 self.last_error = str(exc)
                 logger.error("Failed to persist fill", error=str(exc), trace_id=envelope.trace_id)
+
+    async def _handle_risk_event(self, envelope: MessageEnvelope) -> None:
+        async with self._lock:
+            try:
+                record = self._build_risk_event_record(envelope)
+                if not record:
+                    return
+
+                await asyncio.to_thread(self._insert_risk_event_row, record)
+                self.last_risk_event = datetime.now(timezone.utc)
+                self.last_error = None
+            except Exception as exc:  # pragma: no cover - defensive
+                self.last_error = str(exc)
+                logger.error("Failed to persist risk event", error=str(exc), trace_id=envelope.trace_id)
 
     # ----- state loading -----
 
@@ -482,7 +534,7 @@ class OrderPersistenceService:
     def _insert_fill_row(self, record: Dict[str, Any]) -> None:
         if record["fill_quantity"] <= 0:
             return
-        
+
         if record["fill_price"] <= 0:
             logger.debug("Skip fill insert due to zero price", 
                         client_oid=record.get("client_oid"), 
@@ -507,6 +559,79 @@ class OrderPersistenceService:
         )
 
         self._insert_rows("trading.fills_core", self.FILL_COLUMNS, [row])
+
+    def _build_risk_event_record(self, envelope: MessageEnvelope) -> Optional[Dict[str, Any]]:
+        payload = envelope.payload or {}
+
+        event_id = payload.get("event_id") or envelope.trace_id
+        if not event_id:
+            event_id = f"RISK_{envelope.event_time.strftime('%Y%m%d%H%M%S%f')}"
+
+        event_time = _parse_datetime(payload.get("event_time"), envelope.event_time)
+        signal_time = _parse_datetime(payload.get("signal_timestamp"), event_time)
+
+        context_data = payload.get("context") or {}
+        if not isinstance(context_data, dict):
+            context_data = {"raw": context_data}
+
+        reason_code = str(payload.get("reason_code") or payload.get("reason") or "unknown")
+        reason = str(payload.get("reason") or reason_code)
+
+        order_quantity = _safe_int(payload.get("order_quantity"), 0)
+        notional = _safe_float(payload.get("notional"), 0.0)
+
+        signal_strength = _safe_float(payload.get("signal_strength"), 0.0)
+        target_position = _safe_float(payload.get("target_position"), 0.0)
+
+        account_id = payload.get("account_id") or self.account_id
+        user_id = payload.get("user_id") or self.user_id
+        self.account_id = account_id
+        self.user_id = user_id
+
+        return {
+            "event_id": event_id,
+            "event_time": event_time,
+            "symbol": payload.get("symbol", ""),
+            "strategy": payload.get("strategy", "default"),
+            "side": (payload.get("side") or "").lower(),
+            "order_quantity": order_quantity,
+            "notional": notional,
+            "reason_code": reason_code,
+            "reason": reason,
+            "context": json.dumps(context_data, ensure_ascii=False, default=str),
+            "signal_id": payload.get("signal_id", ""),
+            "signal_strength": signal_strength,
+            "target_position": target_position,
+            "signal_time": signal_time,
+            "account_id": account_id,
+            "user_id": user_id,
+            "env": envelope.env,
+            "trace_id": envelope.trace_id or event_id,
+        }
+
+    def _insert_risk_event_row(self, record: Dict[str, Any]) -> None:
+        row = (
+            record.get("event_id"),
+            record.get("event_time"),
+            record.get("symbol"),
+            record.get("strategy"),
+            record.get("side"),
+            _safe_int(record.get("order_quantity")),
+            _safe_float(record.get("notional")),
+            record.get("reason_code"),
+            record.get("reason"),
+            record.get("context"),
+            record.get("signal_id"),
+            _safe_float(record.get("signal_strength")),
+            _safe_float(record.get("target_position")),
+            record.get("signal_time"),
+            record.get("account_id"),
+            record.get("user_id"),
+            record.get("env"),
+            record.get("trace_id"),
+        )
+
+        self._insert_rows("trading.risk_events", self.RISK_COLUMNS, [row])
 
     def _update_order_from_fill(self, fill_record: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         client_oid = fill_record["client_oid"]
@@ -766,6 +891,7 @@ class OrderPersistenceService:
             "total_equity": round(self.total_equity, 2),
             "last_order_event": self._format_dt(self.last_order_event),
             "last_fill_event": self._format_dt(self.last_fill_event),
+            "last_risk_event": self._format_dt(self.last_risk_event),
             "last_snapshot_time": self._format_dt(self.last_snapshot_time),
             "last_error": self.last_error,
         }

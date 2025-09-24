@@ -74,6 +74,7 @@ class KafkaTopics:
     fills: str = "fills.{env}.v1.core"
     positions: str = "positions.{env}.v1.core"
     account: str = "account.{env}.v1.core"
+    risk: str = "risk.{env}.v1.events"
     
     # 管理 Topics
     admin: str = "admin.v1"

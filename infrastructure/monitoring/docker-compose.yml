@@ -29,6 +29,7 @@ services:
       - GF_DEFAULT_LOCALE=zh-Hans
       - GF_LIVE_MAX_CONNECTIONS=1000
       - GF_STREAMING_ENABLED=true
+      - GF_INSTALL_PLUGINS=grafana-clickhouse-datasource
     volumes:
       - ./grafana/provisioning/datasources:/etc/grafana/provisioning/datasources:ro
       - ./grafana/dashboards.yml:/etc/grafana/provisioning/dashboards/trading.yml:ro

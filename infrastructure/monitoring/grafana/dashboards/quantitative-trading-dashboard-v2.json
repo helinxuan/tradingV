@@ -21,6 +21,16 @@
   "links": [],
   "panels": [
     {
+      "id": 1,
+      "title": "💰 实时账户状态",
+      "type": "stat",
+      "pluginVersion": "11.2.0",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 0
+      },
       "fieldConfig": {
         "defaults": {
           "color": {
@@ -41,13 +51,6 @@
         },
         "overrides": []
       },
-      "gridPos": {
-        "h": 9,
-        "w": 11,
-        "x": 0,
-        "y": 0
-      },
-      "id": 1,
       "options": {
         "colorMode": "value",
         "graphMode": "area",
@@ -65,41 +68,72 @@
         "textMode": "value_and_name",
         "wideLayout": true
       },
-      "pluginVersion": "11.2.0",
       "targets": [
         {
-          "expr": "quant_account_state{env=\"$env\", metric=\"cash_balance\"}",
-          "interval": "1s",
-          "legendFormat": "💵 现金余额",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "quant_equity{env=\"$env\",strategy=\"All\"}",
+          "format": "time_series",
+          "instant": true,
+          "interval": "10s",
+          "legendFormat": "💎 总权益",
           "refId": "A"
         },
         {
-          "expr": "quant_account_state{env=\"$env\", metric=\"total_equity\"}",
-          "interval": "1s",
-          "legendFormat": "💎 总权益",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "quant_cash_balance{env=\"$env\",strategy=\"All\"}",
+          "format": "time_series",
+          "instant": true,
+          "interval": "10s",
+          "legendFormat": "💵 可用现金",
           "refId": "B"
         },
         {
-          "expr": "quant_account_state{env=\"$env\", metric=\"total_pnl\"}",
-          "interval": "1s",
-          "legendFormat": "📈 总盈亏",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "clickhouse"
+          },
+          "format": "table",
+          "interval": "1m",
+          "maxDataPoints": 43200,
+          "queryType": "SQL",
+          "rawSql": "SELECT\n    ifNull(\n        argMax(toFloat64(total_equity), toUnixTimestamp(timestamp))\n        - argMin(toFloat64(total_equity), toUnixTimestamp(timestamp)),\n        0.0\n    ) AS \"📅 今日PnL\"\nFROM trading.account_snapshot\nWHERE env = '$env'\n  AND toDate(timestamp) = today();",
           "refId": "C"
-        },
-        {
-          "expr": "sum(quant_position_sizes{env=\"$env\"})",
-          "interval": "1s",
-          "legendFormat": "📊 持仓总数",
-          "refId": "D"
         }
-      ],
-      "title": "💰 实时账户状态",
-      "type": "stat"
+      ]
     },
     {
+      "id": 2,
+      "title": "🎯 核心业务流量",
+      "type": "timeseries",
+      "pluginVersion": "11.2.0",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 0
+      },
       "fieldConfig": {
         "defaults": {
           "color": {
             "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "fillOpacity": 10,
+            "lineInterpolation": "linear",
+            "lineWidth": 2,
+            "pointSize": 4,
+            "showPoints": "never",
+            "stacking": {
+              "group": "A",
+              "mode": "none"
+            }
           },
           "mappings": [],
           "thresholds": {
@@ -114,65 +148,52 @@
         },
         "overrides": []
       },
-      "gridPos": {
-        "h": 9,
-        "w": 13,
-        "x": 11,
-        "y": 0
-      },
-      "id": 2,
       "options": {
-        "colorMode": "value",
-        "graphMode": "area",
-        "justifyMode": "auto",
-        "orientation": "horizontal",
-        "percentChangeColorMode": "standard",
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "fields": "",
-          "values": false
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
         },
-        "showPercentChange": false,
-        "textMode": "value_and_name",
-        "wideLayout": true
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
       },
-      "pluginVersion": "11.2.0",
       "targets": [
         {
-          "expr": "count(quant_signals_event_time{env=\"$env\"} and (time() * 1000 - quant_signals_event_time{env=\"$env\"} <= $__range_s * 1000))",
-          "interval": "1s",
-          "legendFormat": "🚨 信号总数",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum(rate(quant_signals_total{env=\"$env\",strategy=~\"$strategy\"}[1m]))",
+          "format": "time_series",
+          "interval": "10s",
+          "legendFormat": "信号",
           "refId": "A"
         },
         {
-          "expr": "count(quant_orders_event_time{env=\"$env\"} and (time() * 1000 - quant_orders_event_time{env=\"$env\"} <= $__range_s * 1000))",
-          "interval": "1s",
-          "legendFormat": "📝 订单总数",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum(rate(quant_order_total{env=\"$env\",strategy=~\"$strategy\"}[1m]))",
+          "format": "time_series",
+          "interval": "10s",
+          "legendFormat": "订单",
           "refId": "B"
         },
         {
-          "expr": "count(quant_fills_event_time{env=\"$env\"} and (time() * 1000 - quant_fills_event_time{env=\"$env\"} <= $__range_s * 1000))",
-          "interval": "1s",
-          "legendFormat": "💰 成交总数",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum(rate(quant_order_filled_total{env=\"$env\",strategy=~\"$strategy\"}[1m]))",
+          "format": "time_series",
+          "interval": "10s",
+          "legendFormat": "成交",
           "refId": "C"
-        },
-        {
-          "expr": "count(increase(quant_risk_blocks_total{env=\"$env\"}[$__range]) > 0)",
-          "interval": "1s",
-          "legendFormat": "🛡️ 风控拦截",
-          "refId": "D"
-        },
-        {
-          "expr": "quant_symbols_active{env=\"$env\"}",
-          "interval": "1s",
-          "legendFormat": "📈 活跃标的",
-          "refId": "E"
         }
-      ],
-      "title": "🎯 核心业务流量",
-      "type": "stat"
+      ]
     },
     {
       "fieldConfig": {
@@ -208,7 +229,7 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 9
+        "y": 8
       },
       "id": 3,
       "options": {
@@ -273,7 +294,7 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 9
+        "y": 8
       },
       "id": 4,
       "options": {
@@ -305,28 +326,234 @@
       "type": "gauge"
     },
     {
+      "id": 5,
+      "title": "📦 消费者 Lag",
+      "type": "stat",
+      "pluginVersion": "11.2.0",
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 16,
+        "y": 8
+      },
       "fieldConfig": {
         "defaults": {
           "color": {
             "mode": "thresholds"
           },
           "mappings": [],
-          "max": 100,
-          "min": 0,
           "thresholds": {
             "mode": "absolute",
             "steps": [
               {
-                "color": "red",
+                "color": "green",
                 "value": null
               },
               {
                 "color": "yellow",
-                "value": 50
+                "value": 10
               },
               {
+                "color": "red",
+                "value": 100
+              }
+            ]
+          },
+          "unit": "none"
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "horizontal",
+        "reduceOptions": {
+          "calcs": [
+            "max"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "value_and_name"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "max(kafka_consumergroup_lag)",
+          "format": "time_series",
+          "instant": true,
+          "interval": "10s",
+          "legendFormat": "最大Lag",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "title": "📊 资金走势 (ClickHouse)",
+      "type": "timeseries",
+      "pluginVersion": "11.2.0",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 16
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "fillOpacity": 10,
+            "lineInterpolation": "linear",
+            "lineWidth": 2,
+            "showPoints": "never"
+          },
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
                 "color": "green",
-                "value": 80
+                "value": null
+              }
+            ]
+          },
+          "unit": "currencyUSD"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "clickhouse"
+          },
+          "format": "time_series",
+          "interval": "30s",
+          "maxDataPoints": 43200,
+          "queryType": "SQL",
+          "rawSql": "SELECT\n  $__timeInterval(timestamp) AS time,\n  avg(toFloat64(total_equity)) AS total_equity,\n  avg(toFloat64(cash_balance)) AS cash_balance\nFROM trading.account_snapshot\nWHERE env = '$env'\n  AND $__timeFilter(timestamp)\nGROUP BY time\nORDER BY time",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "title": "🧺 持仓分布 Top10",
+      "type": "piechart",
+      "pluginVersion": "11.2.0",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 16
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "unit": "currencyUSD"
+        },
+        "overrides": []
+      },
+      "options": {
+        "displayLabels": [
+          "name",
+          "percent"
+        ],
+        "legend": {
+          "displayMode": "table",
+          "placement": "right"
+        },
+        "pieType": "pie",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "clickhouse"
+          },
+          "format": "table",
+          "interval": "1m",
+          "maxDataPoints": 43200,
+          "queryType": "SQL",
+          "rawSql": "SELECT\n    symbol,\n    argMax(toFloat64(market_value), timestamp) AS market_value\nFROM trading.positions_snapshot\nWHERE env = '$env'\nGROUP BY symbol\nORDER BY market_value DESC\nLIMIT 10",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "title": "📉 当前回撤 (%)",
+      "type": "stat",
+      "pluginVersion": "11.2.0",
+      "gridPos": {
+        "h": 8,
+        "w": 6,
+        "x": 0,
+        "y": 24
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "decimals": 2,
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 3
+              },
+              {
+                "color": "orange",
+                "value": 5
+              },
+              {
+                "color": "red",
+                "value": 8
               }
             ]
           },
@@ -334,13 +561,80 @@
         },
         "overrides": []
       },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "horizontal",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "value_and_name"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "clickhouse"
+          },
+          "format": "table",
+          "interval": "1m",
+          "maxDataPoints": 43200,
+          "queryType": "SQL",
+          "rawSql": "SELECT\n    drawdown * 100 AS drawdown_pct\nFROM trading.risk_intraday_drawdown\nWHERE env = '$env'\nORDER BY ts DESC\nLIMIT 1",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "title": "📊 总仓位占用 (%)",
+      "type": "gauge",
+      "pluginVersion": "11.2.0",
       "gridPos": {
         "h": 8,
-        "w": 8,
-        "x": 16,
-        "y": 9
+        "w": 6,
+        "x": 6,
+        "y": 24
       },
-      "id": 5,
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 70
+              },
+              {
+                "color": "orange",
+                "value": 90
+              },
+              {
+                "color": "red",
+                "value": 100
+              }
+            ]
+          },
+          "unit": "percent",
+          "decimals": 1,
+          "max": 150,
+          "min": 0
+        },
+        "overrides": []
+      },
       "options": {
         "colorMode": "value",
         "minVizHeight": 75,
@@ -358,55 +652,35 @@
         "sizing": "auto",
         "textMode": "auto"
       },
-      "pluginVersion": "11.2.0",
       "targets": [
         {
-          "expr": "avg(quant_conversion_rates{env=\"$env\", conversion_type=~\"order_to_fill.*\"})",
-          "legendFormat": "订单→成交",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "100 * sum(quant_gross_exposure{env=\"$env\",strategy=\"All\"}) / clamp_min(sum(quant_equity{env=\"$env\",strategy=\"All\"}), 1)",
+          "format": "time_series",
+          "instant": true,
+          "interval": "10s",
           "refId": "A"
         }
-      ],
-      "title": "💹 执行转换效率",
-      "type": "gauge"
+      ]
     },
     {
+      "id": 10,
+      "title": "🧮 净杠杆 (%)",
+      "type": "gauge",
+      "pluginVersion": "11.2.0",
+      "gridPos": {
+        "h": 8,
+        "w": 6,
+        "x": 12,
+        "y": 24
+      },
       "fieldConfig": {
         "defaults": {
           "color": {
-            "mode": "palette-classic"
-          },
-          "custom": {
-            "axisBorderShow": false,
-            "axisCenteredZero": false,
-            "axisColorMode": "text",
-            "axisLabel": "",
-            "axisPlacement": "auto",
-            "barAlignment": 0,
-            "barWidthFactor": 0.6,
-            "drawStyle": "line",
-            "fillOpacity": 10,
-            "gradientMode": "none",
-            "hideFrom": {
-              "legend": false,
-              "tooltip": false,
-              "viz": false
-            },
-            "insertNulls": false,
-            "lineInterpolation": "linear",
-            "lineWidth": 2,
-            "pointSize": 5,
-            "scaleDistribution": {
-              "type": "linear"
-            },
-            "showPoints": "never",
-            "spanNulls": false,
-            "stacking": {
-              "group": "A",
-              "mode": "none"
-            },
-            "thresholdsStyle": {
-              "mode": "off"
-            }
+            "mode": "thresholds"
           },
           "mappings": [],
           "thresholds": {
@@ -415,84 +689,485 @@
               {
                 "color": "green",
                 "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 100
+              },
+              {
+                "color": "orange",
+                "value": 150
+              },
+              {
+                "color": "red",
+                "value": 200
               }
             ]
           },
-          "unit": "short"
+          "unit": "percent",
+          "decimals": 1,
+          "max": 300,
+          "min": 0
         },
         "overrides": []
       },
+      "options": {
+        "colorMode": "value",
+        "minVizHeight": 75,
+        "minVizWidth": 75,
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "showThresholdLabels": false,
+        "showThresholdMarkers": true,
+        "sizing": "auto",
+        "textMode": "auto"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "100 * abs(sum(quant_net_exposure{env=\"$env\",strategy=\"All\"})) / clamp_min(sum(quant_equity{env=\"$env\",strategy=\"All\"}), 1)",
+          "format": "time_series",
+          "instant": true,
+          "interval": "10s",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 11,
+      "title": "💵 现金比例 (%)",
+      "type": "gauge",
+      "pluginVersion": "11.2.0",
+      "gridPos": {
+        "h": 8,
+        "w": 6,
+        "x": 18,
+        "y": 24
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "red",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 5
+              },
+              {
+                "color": "green",
+                "value": 10
+              }
+            ]
+          },
+          "unit": "percent",
+          "decimals": 1,
+          "max": 100,
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "minVizHeight": 75,
+        "minVizWidth": 75,
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "showThresholdLabels": false,
+        "showThresholdMarkers": true,
+        "sizing": "auto",
+        "textMode": "auto"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "100 * sum(quant_cash_balance{env=\"$env\",strategy=\"All\"}) / clamp_min(sum(quant_equity{env=\"$env\",strategy=\"All\"}), 1)",
+          "format": "time_series",
+          "instant": true,
+          "interval": "10s",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 12,
+      "title": "🏆 单标集中度 Top5",
+      "type": "table",
+      "pluginVersion": "11.2.0",
       "gridPos": {
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 17
+        "y": 32
       },
-      "id": 6,
-      "options": {
-        "legend": {
-          "calcs": [],
-          "displayMode": "list",
-          "placement": "bottom",
-          "showLegend": true
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto",
+            "cellOptions": {
+              "type": "auto"
+            },
+            "inspect": false
+          },
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          }
         },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "none"
-        }
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "symbol"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 120
+              },
+              {
+                "id": "displayName",
+                "value": "标的"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "sector"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 140
+              },
+              {
+                "id": "displayName",
+                "value": "行业"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "ratio_pct"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 140
+              },
+              {
+                "id": "unit",
+                "value": "percent"
+              },
+              {
+                "id": "decimals",
+                "value": 2
+              },
+              {
+                "id": "displayName",
+                "value": "集中度 (%)"
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "cellHeight": "sm",
+        "footer": {
+          "countRows": false,
+          "fields": "",
+          "reducer": [
+            "sum"
+          ],
+          "show": false
+        },
+        "showHeader": true
       },
       "targets": [
         {
-          "expr": "sum by (strategy) (quant_realtime_pnl{env=\"$env\", strategy=~\"$strategy\"})",
-          "legendFormat": "{{strategy}} 实时盈亏",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "clickhouse"
+          },
+          "format": "table",
+          "interval": "1m",
+          "maxDataPoints": 43200,
+          "queryType": "SQL",
+          "rawSql": "SELECT symbol, sector, ratio * 100 AS ratio_pct\nFROM trading.risk_symbol_concentration\nWHERE env = '$env'\nORDER BY ratio DESC\nLIMIT 5",
           "refId": "A"
-        },
-        {
-          "expr": "quant_account_state{env=\"$env\", metric=\"total_pnl\"}",
-          "legendFormat": "账户总盈亏",
-          "refId": "B"
         }
-      ],
-      "title": "📈 实时盈亏趋势",
-      "type": "timeseries"
+      ]
     },
     {
+      "id": 13,
+      "title": "📊 单标集中度条形图",
+      "type": "timeseries",
+      "pluginVersion": "11.2.0",
+      "gridPos": {
+        "h": 8,
+        "w": 6,
+        "x": 12,
+        "y": 32
+      },
       "fieldConfig": {
         "defaults": {
           "color": {
             "mode": "palette-classic"
           },
           "custom": {
-            "axisBorderShow": false,
-            "axisCenteredZero": false,
-            "axisColorMode": "text",
-            "axisLabel": "",
-            "axisPlacement": "auto",
-            "barAlignment": 0,
-            "barWidthFactor": 0.6,
-            "drawStyle": "line",
-            "fillOpacity": 10,
-            "gradientMode": "none",
-            "hideFrom": {
-              "legend": false,
-              "tooltip": false,
-              "viz": false
-            },
-            "insertNulls": false,
+            "drawStyle": "bars",
+            "fillOpacity": 80,
             "lineInterpolation": "linear",
-            "lineWidth": 2,
-            "pointSize": 5,
-            "scaleDistribution": {
-              "type": "linear"
-            },
+            "lineWidth": 1,
             "showPoints": "never",
-            "spanNulls": false,
             "stacking": {
               "group": "A",
               "mode": "none"
-            },
-            "thresholdsStyle": {
-              "mode": "off"
+            }
+          },
+          "decimals": 2,
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "unit": "percent"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "hidden",
+          "placement": "bottom",
+          "showLegend": false
+        },
+        "tooltip": {
+          "mode": "single",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "clickhouse"
+          },
+          "format": "time_series",
+          "interval": "1m",
+          "maxDataPoints": 43200,
+          "queryType": "SQL",
+          "rawSql": "SELECT\n  toUnixTimestamp64Milli(now()) AS time,\n  symbol AS metric,\n  ratio * 100 AS value\nFROM trading.risk_symbol_concentration\nWHERE env = '$env'\nORDER BY ratio DESC\nLIMIT 5",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 14,
+      "title": "🔎 最大集中度 (%)",
+      "type": "stat",
+      "pluginVersion": "11.2.0",
+      "gridPos": {
+        "h": 8,
+        "w": 3,
+        "x": 18,
+        "y": 32
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "decimals": 2,
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 20
+              },
+              {
+                "color": "orange",
+                "value": 30
+              },
+              {
+                "color": "red",
+                "value": 40
+              }
+            ]
+          },
+          "unit": "percent"
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "horizontal",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "value_and_name"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "clickhouse"
+          },
+          "format": "table",
+          "interval": "1m",
+          "maxDataPoints": 43200,
+          "queryType": "SQL",
+          "rawSql": "SELECT max(ratio) * 100 AS ratio_pct\nFROM trading.risk_symbol_concentration\nWHERE env = '$env'",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 15,
+      "title": "🚫 拒单率 (10m)",
+      "type": "stat",
+      "pluginVersion": "11.2.0",
+      "gridPos": {
+        "h": 8,
+        "w": 3,
+        "x": 21,
+        "y": 32
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "decimals": 2,
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 1
+              },
+              {
+                "color": "orange",
+                "value": 3
+              },
+              {
+                "color": "red",
+                "value": 5
+              }
+            ]
+          },
+          "unit": "percent"
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "horizontal",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "value_and_name"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "100 * sum(rate(quant_order_reject_total{env=\"$env\",strategy=\"All\"}[10m])) / clamp_min(sum(rate(quant_order_total{env=\"$env\",strategy=\"All\"}[10m])), 1)",
+          "format": "time_series",
+          "instant": true,
+          "interval": "10s",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 16,
+      "title": "🛡️ 风控拦截频率 (5m)",
+      "type": "timeseries",
+      "pluginVersion": "11.2.0",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 40
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "bars",
+            "fillOpacity": 20,
+            "lineInterpolation": "linear",
+            "lineWidth": 1,
+            "pointSize": 4,
+            "showPoints": "never",
+            "stacking": {
+              "group": "A",
+              "mode": "normal"
             }
           },
           "mappings": [],
@@ -509,34 +1184,178 @@
         },
         "overrides": []
       },
-      "gridPos": {
-        "h": 8,
-        "w": 12,
-        "x": 12,
-        "y": 17
-      },
-      "id": 7,
       "options": {
         "legend": {
-          "calcs": [],
           "displayMode": "list",
           "placement": "bottom",
           "showLegend": true
         },
         "tooltip": {
           "mode": "multi",
-          "sort": "none"
+          "sort": "desc"
         }
       },
       "targets": [
         {
-          "expr": "sum by (symbol) (quant_position_sizes{env=\"$env\", strategy=~\"$strategy\"})",
-          "legendFormat": "{{symbol}} 持仓",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum(rate(quant_risk_block_total{env=\"$env\",strategy=\"All\"}[5m])) by (rule)",
+          "format": "time_series",
+          "instant": false,
+          "interval": "15s",
+          "legendFormat": "{{rule}}",
           "refId": "A"
         }
-      ],
-      "title": "📊 持仓分布",
-      "type": "timeseries"
+      ]
+    },
+    {
+      "id": 17,
+      "title": "🔄 Kill-Switch 状态",
+      "type": "stat",
+      "pluginVersion": "11.2.0",
+      "gridPos": {
+        "h": 8,
+        "w": 6,
+        "x": 12,
+        "y": 40
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": {
+                  "color": "green",
+                  "text": "✅ 已启用"
+                },
+                "1": {
+                  "color": "red",
+                  "text": "⛔ 已禁用"
+                }
+              }
+            }
+          ],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 1
+              }
+            ]
+          },
+          "unit": "none"
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "background",
+        "graphMode": "none",
+        "justifyMode": "center",
+        "orientation": "horizontal",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "auto"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "quant_kill_switch_state{env=\"$env\"}",
+          "format": "time_series",
+          "instant": true,
+          "interval": "10s",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 18,
+      "title": "📈 今日累计风控拦截",
+      "type": "stat",
+      "pluginVersion": "11.2.0",
+      "gridPos": {
+        "h": 8,
+        "w": 6,
+        "x": 18,
+        "y": 40
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "decimals": 0,
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 5
+              },
+              {
+                "color": "orange",
+                "value": 10
+              },
+              {
+                "color": "red",
+                "value": 20
+              }
+            ]
+          },
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "horizontal",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "value_and_name"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum(increase(quant_risk_block_total{env=\"$env\",strategy=\"All\"}[24h]))",
+          "format": "time_series",
+          "instant": true,
+          "interval": "10s",
+          "refId": "A"
+        }
+      ]
     },
     {
       "fieldConfig": {
@@ -579,9 +1398,9 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 25
+        "y": 48
       },
-      "id": 8,
+      "id": 19,
       "options": {
         "cellHeight": "sm",
         "footer": {
@@ -816,9 +1635,9 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 25
+        "y": 48
       },
-      "id": 15,
+      "id": 20,
       "options": {
         "cellHeight": "sm",
         "footer": {
@@ -917,7 +1736,7 @@
               "id": "byName",
               "options": "⏰ 事件时间"
             },
-             "properties": [
+            "properties": [
               {
                 "id": "custom.width",
                 "value": 150
@@ -925,11 +1744,11 @@
               {
                 "id": "custom.align",
                 "value": "center"
-               },
-               {
-                 "id": "unit",
-                 "value": "dateTimeAsIso"
-               }
+              },
+              {
+                "id": "unit",
+                "value": "dateTimeAsIso"
+              }
             ]
           },
           {
@@ -1064,11 +1883,11 @@
       },
       "gridPos": {
         "h": 8,
-        "w": 24,
+        "w": 12,
         "x": 0,
-        "y": 33
+        "y": 56
       },
-      "id": 16,
+      "id": 21,
       "options": {
         "cellHeight": "sm",
         "footer": {
@@ -1177,11 +1996,11 @@
               {
                 "id": "custom.align",
                 "value": "center"
-               },
-               {
-                 "id": "unit",
-                 "value": "dateTimeAsIso"
-               }
+              },
+              {
+                "id": "unit",
+                "value": "dateTimeAsIso"
+              }
             ]
           },
           {
@@ -1316,11 +2135,11 @@
       },
       "gridPos": {
         "h": 8,
-        "w": 24,
-        "x": 0,
-        "y": 41
+        "w": 12,
+        "x": 12,
+        "y": 56
       },
-      "id": 17,
+      "id": 22,
       "options": {
         "cellHeight": "sm",
         "footer": {
@@ -1454,6 +2273,6 @@
   "timezone": "Asia/Shanghai",
   "title": "🚀 量化交易系统综合监控 v2.0",
   "uid": "quantitative-trading-v2",
-  "version": 3,
+  "version": 4,
   "weekStart": ""
 }

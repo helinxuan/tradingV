@@ -7,3 +7,18 @@ datasources:
     url: http://prometheus:9090
     isDefault: true
     editable: true
+  - name: ClickHouse
+    uid: clickhouse
+    type: grafana-clickhouse-datasource
+    access: proxy
+    url: http://clickhouse:8123
+    isDefault: false
+    editable: true
+    jsonData:
+      defaultDatabase: trading
+      addCorsHeader: true
+      usePOST: true
+      timeInterval: 15s
+    secureJsonData:
+      password: ""
+    user: default

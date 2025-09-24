@@ -33,5 +33,6 @@ services:
       - ./grafana/provisioning/datasources:/etc/grafana/provisioning/datasources:ro
       - ./grafana/dashboards.yml:/etc/grafana/provisioning/dashboards/trading.yml:ro
       - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - ./grafana/alerting:/etc/grafana/provisioning/alerting:ro
     depends_on:
       - prometheus

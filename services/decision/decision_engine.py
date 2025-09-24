@@ -3,10 +3,11 @@
 import argparse
 import asyncio
 import os
+import re
 import sys
 from dataclasses import dataclass, field
 from datetime import datetime, timezone, timedelta
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 import structlog
 
@@ -209,6 +210,7 @@ class DecisionEngine:
         self.order_sequence = 0
 
         self.risk_metrics = RiskMetrics()
+        self.risk_metrics.equity = self.total_capital
         self.daily_order_count = 0
         self.minute_order_count = 0
         self.last_minute_reset = datetime.now(timezone.utc)
@@ -217,6 +219,7 @@ class DecisionEngine:
         
         # Kill-Switch 状态
         self.trading_disabled = False
+        self._metrics_strategy_labels: Set[str] = set()
 
         self.price_cache: Dict[str, Tuple[float, datetime]] = {}
         self.signal_topics = self._resolve_signal_topics()
@@ -232,6 +235,9 @@ class DecisionEngine:
         self.last_risk_check_time: Optional[datetime] = None
 
         self.health_server = ServiceHealthServer(self.port, self._health_status)
+
+        self._set_kill_switch_metric()
+        self._publish_portfolio_metrics()
 
         logger.info("Decision engine initialized", topics=self.signal_topics)
 
@@ -489,7 +495,7 @@ class DecisionEngine:
                 disabled_reason = result[0][1] or ""
                 disabled_by = result[0][2] or ""
                 disabled_time = result[0][3]
-                
+
                 if trading_disabled:
                     self.trading_disabled = True
                     logger.warning("恢复交易禁用状态",
@@ -500,10 +506,14 @@ class DecisionEngine:
                     logger.info("交易状态正常")
             else:
                 logger.info("未找到历史交易状态，默认启用交易")
-                
+
+            self._set_kill_switch_metric()
+
         except Exception as exc:
             # 如果表不存在或查询失败，默认启用交易
             logger.warning("无法恢复交易状态，默认启用", error=str(exc))
+            self.trading_disabled = False
+            self._set_kill_switch_metric()
 
     async def _load_order_frequency_counters(self):
         """从数据库恢复订单频率计数器"""
@@ -595,7 +605,8 @@ class DecisionEngine:
                     self.total_capital = total_equity
                     # 重新计算可用资金
                     self._recalculate_capital()
-                    
+                    self._update_equity_metrics()
+
                     logger.info("恢复资金状态",
                                total_capital=self.total_capital,
                                available_capital=self.available_capital,
@@ -707,25 +718,26 @@ class DecisionEngine:
 
     async def _handle_signal(self, envelope: MessageEnvelope):
         """处理交易信号"""
-        # 检查交易是否被禁用
-        if self.trading_disabled:
-            logger.warning("Signal ignored due to trading disabled by admin")
-            return
-
         try:
             signal = TradeSignal.from_envelope(envelope)
             self.last_signal_time = datetime.now(timezone.utc)
             self.last_error = None
-            
+
             # 调试：打印接收到的 trace_id
-            logger.info("收到信号", 
-                       symbol=signal.symbol, 
+            logger.info("收到信号",
+                       symbol=signal.symbol,
                        strategy=signal.strategy,
                        envelope_trace_id=envelope.trace_id,
                        signal_id=getattr(signal, 'signal_id', 'N/A'))
         except ValueError as exc:
             self.last_error = str(exc)
             logger.error("Invalid signal received", error=str(exc))
+            return
+
+        # 检查交易是否被禁用
+        if self.trading_disabled:
+            logger.warning("Signal ignored due to trading disabled by admin")
+            self._record_risk_block("trading_disabled", signal.strategy)
             return
 
         if (
@@ -753,6 +765,7 @@ class DecisionEngine:
                 reason=risk_result.reason,
                 context=risk_result.context,
             )
+            self._record_risk_block(risk_result.reason, signal.strategy)
             return
 
         order = self._create_order_payload(intent)
@@ -878,7 +891,7 @@ class DecisionEngine:
 
         return None
 
-    def _increment_order_counters(self):
+    def _increment_order_counters(self, strategy: Optional[str]):
         now = datetime.now(timezone.utc)
         if (now - self.last_minute_reset).total_seconds() >= 60:
             self.minute_order_count = 0
@@ -890,6 +903,7 @@ class DecisionEngine:
 
         self.minute_order_count += 1
         self.daily_order_count += 1
+        self._increment_strategy_counter("quant_order_total", strategy)
 
     def _create_order_payload(self, intent: OrderIntent) -> Dict[str, Any]:
         now = datetime.now(timezone.utc)
@@ -947,7 +961,7 @@ class DecisionEngine:
             raise
 
         self.pending_orders[order["client_oid"]] = order
-        self._increment_order_counters()
+        self._increment_order_counters(order.get("strategy"))
 
         logger.info(
             "Order sent",
@@ -1042,6 +1056,101 @@ class DecisionEngine:
         if value.tzinfo is None:
             value = value.replace(tzinfo=timezone.utc)
         return value.astimezone(timezone.utc).isoformat()
+
+    def _get_metrics(self):
+        if not self.observability:
+            return None
+        metrics = self.observability.metrics
+        if metrics and hasattr(metrics, "quant_equity"):
+            return metrics
+        return None
+
+    @staticmethod
+    def _normalize_strategy(strategy: Optional[str]) -> str:
+        if not strategy:
+            return "default"
+        normalized = str(strategy).strip()
+        return normalized or "default"
+
+    @staticmethod
+    def _sanitize_rule(rule: Optional[str]) -> str:
+        if not rule:
+            return "unknown"
+        cleaned = re.sub(r"[^0-9A-Za-z]+", "_", str(rule)).strip("_")
+        return cleaned.lower() or "unknown"
+
+    def _increment_strategy_counter(
+        self, metric_name: str, strategy: Optional[str], value: float = 1.0
+    ) -> None:
+        metrics = self._get_metrics()
+        if not metrics or not hasattr(metrics, metric_name):
+            return
+        counter = getattr(metrics, metric_name)
+        env = self.config.env.env
+        normalized = self._normalize_strategy(strategy)
+        counter.labels(env, "All").inc(value)
+        counter.labels(env, normalized).inc(value)
+
+    def _record_risk_block(self, rule: str, strategy: Optional[str]) -> None:
+        metrics = self._get_metrics()
+        if not metrics or not hasattr(metrics, "quant_risk_block_total"):
+            return
+        env = self.config.env.env
+        normalized_strategy = self._normalize_strategy(strategy)
+        normalized_rule = self._sanitize_rule(rule)
+        metrics.quant_risk_block_total.labels(env, "All", normalized_rule).inc()
+        metrics.quant_risk_block_total.labels(
+            env, normalized_strategy, normalized_rule
+        ).inc()
+
+    def _set_kill_switch_metric(self) -> None:
+        metrics = self._get_metrics()
+        if not metrics or not hasattr(metrics, "quant_kill_switch_state"):
+            return
+        metrics.quant_kill_switch_state.labels(self.config.env.env).set(
+            1 if self.trading_disabled else 0
+        )
+
+    def _publish_portfolio_metrics(self) -> None:
+        metrics = self._get_metrics()
+        if not metrics:
+            return
+
+        env = self.config.env.env
+        total_gross = 0.0
+        total_net = 0.0
+        strategy_gross: Dict[str, float] = {}
+        strategy_net: Dict[str, float] = {}
+
+        for position in self.positions.values():
+            strategy = self._normalize_strategy(getattr(position, "strategy", None))
+            gross = float(position.market_value or 0.0)
+            qty = position.quantity
+            price = gross / abs(qty) if qty else 0.0
+            net = qty * price
+
+            strategy_gross[strategy] = strategy_gross.get(strategy, 0.0) + gross
+            strategy_net[strategy] = strategy_net.get(strategy, 0.0) + net
+            total_gross += gross
+            total_net += net
+
+        metrics.quant_equity.labels(env, "All").set(float(self.risk_metrics.equity))
+        metrics.quant_cash_balance.labels(env, "All").set(float(self.available_capital))
+        metrics.quant_gross_exposure.labels(env, "All").set(total_gross)
+        metrics.quant_net_exposure.labels(env, "All").set(total_net)
+
+        current_strategies = set(strategy_gross.keys())
+        for strategy, gross in strategy_gross.items():
+            metrics.quant_gross_exposure.labels(env, strategy).set(gross)
+            metrics.quant_net_exposure.labels(env, strategy).set(
+                strategy_net.get(strategy, 0.0)
+            )
+
+        for stale_strategy in self._metrics_strategy_labels - current_strategies:
+            metrics.quant_gross_exposure.labels(env, stale_strategy).set(0.0)
+            metrics.quant_net_exposure.labels(env, stale_strategy).set(0.0)
+
+        self._metrics_strategy_labels = current_strategies
 
     async def _update_risk_metrics(self):
         self._recalculate_capital()
@@ -1152,6 +1261,7 @@ class DecisionEngine:
         self._recalculate_capital()
         self._update_equity_metrics()
         self.risk_metrics.realized_pnl += realized
+        self._increment_strategy_counter("quant_order_filled_total", strategy)
 
         logger.info(
             "Position updated from fill",
@@ -1203,9 +1313,14 @@ class DecisionEngine:
                     # 如果是取消或拒绝，需要释放预占用的资金
                     if status in {"cancelled", "rejected"}:
                         await self._release_order_capital(removed_order)
-            
+                    if status == "rejected":
+                        self._increment_strategy_counter(
+                            "quant_order_reject_total",
+                            removed_order.get("strategy"),
+                        )
+
         except Exception as exc:
-            logger.error("处理订单状态更新失败", 
+            logger.error("处理订单状态更新失败",
                         error=str(exc),
                         trace_id=envelope.trace_id)
 
@@ -1221,6 +1336,7 @@ class DecisionEngine:
                                client_oid=order.get("client_oid"),
                                released_amount=notional,
                                new_available_capital=self.available_capital)
+                    self._publish_portfolio_metrics()
         except Exception as exc:
             logger.error("释放订单资金失败", error=str(exc))
 
@@ -1246,6 +1362,7 @@ class DecisionEngine:
         self.risk_metrics.max_drawdown = max(
             self.risk_metrics.max_drawdown, self.risk_metrics.current_drawdown
         )
+        self._publish_portfolio_metrics()
 
     async def _handle_admin(self, envelope: MessageEnvelope):
         """处理管理员命令"""
@@ -1273,6 +1390,8 @@ class DecisionEngine:
             # 执行管理员命令
             if action == "disable_trading":
                 await self._admin_disable_trading(actor, reason)
+            elif action == "enable_trading":
+                await self._admin_enable_trading(actor, reason)
             elif action == "flatten_all_positions":
                 await self._admin_flatten_all_positions(actor, reason)
             elif action == "emergency":
@@ -1289,19 +1408,40 @@ class DecisionEngine:
     async def _admin_disable_trading(self, actor: str, reason: str):
         """禁用交易"""
         self.trading_disabled = True
-        
+
         # 持久化交易禁用状态
         await self._persist_trading_state(
             trading_disabled=True,
             disabled_reason=reason,
             disabled_by=actor
         )
-        
+
+        self._set_kill_switch_metric()
+
         logger.warning(
             "🚨 TRADING DISABLED by admin",
             actor=actor,
             reason=reason,
             timestamp=datetime.now(timezone.utc).isoformat()
+        )
+
+    async def _admin_enable_trading(self, actor: str, reason: str):
+        """重新启用交易"""
+        self.trading_disabled = False
+
+        await self._persist_trading_state(
+            trading_disabled=False,
+            disabled_reason=reason,
+            disabled_by=actor,
+        )
+
+        self._set_kill_switch_metric()
+
+        logger.warning(
+            "✅ TRADING ENABLED by admin",
+            actor=actor,
+            reason=reason,
+            timestamp=datetime.now(timezone.utc).isoformat(),
         )
 
     async def _admin_flatten_all_positions(self, actor: str, reason: str):

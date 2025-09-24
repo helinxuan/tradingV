@@ -413,8 +413,6 @@ LIFETIME(MIN 3600 MAX 7200);
 -- GRANT INSERT, SELECT ON *.* TO writer;
 
 -- ========================================
--- 8. VWAP分步计算物化视图 (方案2 - 简化版)
--- ========================================
 
 -- 第一步：只计算VWAP中间值，不做其他聚合
 CREATE MATERIALIZED VIEW IF NOT EXISTS trading.market_bars_5m_vwap_mv TO trading.market_bars_5m_vwap_intermediate AS
@@ -455,7 +453,64 @@ GROUP BY symbol, toDate(timestamp);
 -- 4. 插入到 market_bars_5m_agg 表中
 
 -- ========================================
--- 9. 查询示例 (方案2分步计算)
+-- 9. 风控视图
+-- ========================================
+
+CREATE OR REPLACE VIEW trading.risk_intraday_drawdown AS
+WITH snapshots AS (
+    SELECT
+        timestamp AS ts,
+        env,
+        toFloat64(total_equity) AS equity
+    FROM trading.account_snapshot
+    WHERE toDate(timestamp) = today()
+),
+peaks AS (
+    SELECT
+        ts,
+        env,
+        equity,
+        max(equity) OVER (
+            PARTITION BY env
+            ORDER BY ts
+            ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
+        ) AS peak
+    FROM snapshots
+)
+SELECT
+    ts,
+    env,
+    IF(peak > 0, (peak - equity) / peak, 0.0) AS drawdown
+FROM peaks;
+
+CREATE OR REPLACE VIEW trading.risk_symbol_concentration AS
+WITH equity AS (
+    SELECT
+        env,
+        anyLast(toFloat64(total_equity)) AS equity
+    FROM trading.account_snapshot
+    GROUP BY env
+),
+latest_positions AS (
+    SELECT
+        env,
+        symbol,
+        argMax(strategy, timestamp) AS strategy,
+        argMax(toFloat64(market_value), timestamp) AS market_value
+    FROM trading.positions_snapshot
+    GROUP BY env, symbol
+)
+SELECT
+    p.env,
+    p.symbol,
+    dictGetStringOrDefault('trading.market_symbol_info', 'sector', p.symbol, 'Unknown') AS sector,
+    ifNull(ifNull(p.market_value, 0.0) / nullIf(e.equity, 0.0), 0.0) AS ratio
+FROM latest_positions AS p
+    ANY LEFT JOIN equity AS e USING (env)
+WHERE ifNull(p.market_value, 0.0) > 0;
+
+-- ========================================
+-- 10. 查询示例 (方案2分步计算)
 -- ========================================
 
 -- 查询5分钟VWAP中间计算数据

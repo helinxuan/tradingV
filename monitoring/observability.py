@@ -130,6 +130,53 @@ class PrometheusMetrics:
             ["service", "env", "topic", "direction"],
         )
 
+        # Quant trading account state metrics
+        self.quant_equity = Gauge(
+            "quant_equity",
+            "Account equity in USD",
+            ["env", "strategy"],
+        )
+        self.quant_cash_balance = Gauge(
+            "quant_cash_balance",
+            "Available cash balance in USD",
+            ["env", "strategy"],
+        )
+        self.quant_gross_exposure = Gauge(
+            "quant_gross_exposure",
+            "Gross market exposure in USD",
+            ["env", "strategy"],
+        )
+        self.quant_net_exposure = Gauge(
+            "quant_net_exposure",
+            "Net market exposure in USD",
+            ["env", "strategy"],
+        )
+        self.quant_order_total = Counter(
+            "quant_order_total",
+            "Total number of orders submitted",
+            ["env", "strategy"],
+        )
+        self.quant_order_reject_total = Counter(
+            "quant_order_reject_total",
+            "Total number of rejected orders",
+            ["env", "strategy"],
+        )
+        self.quant_order_filled_total = Counter(
+            "quant_order_filled_total",
+            "Total number of fully or partially filled orders",
+            ["env", "strategy"],
+        )
+        self.quant_risk_block_total = Counter(
+            "quant_risk_block_total",
+            "Orders blocked by risk rules",
+            ["env", "strategy", "rule"],
+        )
+        self.quant_kill_switch_state = Gauge(
+            "quant_kill_switch_state",
+            "Kill switch state (0=enabled, 1=disabled)",
+            ["env"],
+        )
+
     @property
     def endpoint(self) -> Optional[str]:
         if not self._server_started or self.port is None:

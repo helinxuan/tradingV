@@ -1,0 +1,258 @@
+apiVersion: 1
+groups:
+  - orgId: 1
+    name: trading-risk-core
+    folder: Trading Alerts
+    interval: 1m
+    rules:
+      - uid: drawdown-warning
+        title: Intraday drawdown above 5%
+        condition: C
+        for: 1m
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 3600
+              to: 0
+            datasourceUid: clickhouse
+            model:
+              refId: A
+              queryType: SQL
+              rawSql: |
+                SELECT
+                  max(drawdown) AS drawdown
+                FROM trading.risk_intraday_drawdown
+                WHERE env = 'prod'
+                  AND ts >= now() - INTERVAL 1 DAY
+              format: table
+              interval: ""
+              maxDataPoints: 43200
+          - refId: B
+            relativeTimeRange:
+              from: 3600
+              to: 0
+            datasourceUid: "__expr__"
+            model:
+              expression: A
+              reducer: last
+              type: reduce
+          - refId: C
+            relativeTimeRange:
+              from: 3600
+              to: 0
+            datasourceUid: "__expr__"
+            model:
+              expression: B
+              type: threshold
+              conditions:
+                - evaluator:
+                    params: [0.05]
+                    type: gt
+                  operator:
+                    type: and
+                  reducer:
+                    type: last
+                  type: query
+        noDataState: NoData
+        execErrState: Error
+        annotations:
+          summary: "Drawdown over 5% (Critical escalation above 8%)"
+        labels:
+          env: prod
+          severity: warning
+      - uid: gross-exposure-critical
+        title: Gross exposure above 90%
+        condition: C
+        for: 2m
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: prometheus
+            model:
+              expr: sum(quant_gross_exposure{env="prod",strategy="All"}) / sum(quant_equity{env="prod",strategy="All"})
+              format: time_series
+              instant: false
+              interval: ""
+              refId: A
+          - refId: B
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: "__expr__"
+            model:
+              expression: A
+              reducer: last
+              type: reduce
+          - refId: C
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: "__expr__"
+            model:
+              expression: B
+              type: threshold
+              conditions:
+                - evaluator:
+                    params: [0.9]
+                    type: gt
+                  operator:
+                    type: and
+                  reducer:
+                    type: last
+                  type: query
+        noDataState: NoData
+        execErrState: Error
+        annotations:
+          summary: "Gross exposure exceeds 90% of equity"
+        labels:
+          env: prod
+          severity: critical
+      - uid: net-leverage-critical
+        title: Net leverage above 2.0x
+        condition: C
+        for: 2m
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: prometheus
+            model:
+              expr: abs(sum(quant_net_exposure{env="prod",strategy="All"})) / sum(quant_equity{env="prod",strategy="All"})
+              format: time_series
+              instant: false
+              interval: ""
+              refId: A
+          - refId: B
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: "__expr__"
+            model:
+              expression: A
+              reducer: last
+              type: reduce
+          - refId: C
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: "__expr__"
+            model:
+              expression: B
+              type: threshold
+              conditions:
+                - evaluator:
+                    params: [2]
+                    type: gt
+                  operator:
+                    type: and
+                  reducer:
+                    type: last
+                  type: query
+        noDataState: NoData
+        execErrState: Error
+        annotations:
+          summary: "Net leverage exceeds 2.0"
+        labels:
+          env: prod
+          severity: critical
+      - uid: cash-ratio-low
+        title: Cash ratio below 5%
+        condition: C
+        for: 2m
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: prometheus
+            model:
+              expr: sum(quant_cash_balance{env="prod",strategy="All"}) / sum(quant_equity{env="prod",strategy="All"})
+              format: time_series
+              instant: false
+              interval: ""
+              refId: A
+          - refId: B
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: "__expr__"
+            model:
+              expression: A
+              reducer: last
+              type: reduce
+          - refId: C
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: "__expr__"
+            model:
+              expression: B
+              type: threshold
+              conditions:
+                - evaluator:
+                    params: [0.05]
+                    type: lt
+                  operator:
+                    type: and
+                  reducer:
+                    type: last
+                  type: query
+        noDataState: NoData
+        execErrState: Error
+        annotations:
+          summary: "Cash ratio below 5%"
+        labels:
+          env: prod
+          severity: critical
+      - uid: reject-rate-high
+        title: Rejection rate above 5%
+        condition: C
+        for: 5m
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 1200
+              to: 0
+            datasourceUid: prometheus
+            model:
+              expr: sum(rate(quant_order_reject_total{env="prod"}[10m])) / sum(rate(quant_order_total{env="prod"}[10m]))
+              format: time_series
+              instant: false
+              interval: ""
+              refId: A
+          - refId: B
+            relativeTimeRange:
+              from: 1200
+              to: 0
+            datasourceUid: "__expr__"
+            model:
+              expression: A
+              reducer: last
+              type: reduce
+          - refId: C
+            relativeTimeRange:
+              from: 1200
+              to: 0
+            datasourceUid: "__expr__"
+            model:
+              expression: B
+              type: threshold
+              conditions:
+                - evaluator:
+                    params: [0.05]
+                    type: gt
+                  operator:
+                    type: and
+                  reducer:
+                    type: last
+                  type: query
+        noDataState: NoData
+        execErrState: Error
+        annotations:
+          summary: "Order rejection rate above 5%"
+        labels:
+          env: prod
+          severity: warning

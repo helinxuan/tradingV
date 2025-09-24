@@ -150,7 +150,8 @@ class QuantTradingMetricsService:
 
         self.consumers: Dict[str, AIOKafkaConsumer] = {}
         self._background_tasks: List[asyncio.Task] = []
-        
+        self._peak_equity: float = 0.0
+
     @staticmethod
     def _format_event_time_label(value: Any) -> str:
         """将各种时间输入格式化为可读的 "YYYY-MM-DD HH:MM:SS"（中国标准时间）。"""
@@ -281,11 +282,29 @@ class QuantTradingMetricsService:
             'Total orders blocked by risk management',
             ['env', 'symbol', 'strategy', 'block_reason']
         )
-        
+
         self.risk_exposure = Gauge(
             'quant_risk_exposure',
             'Current risk exposure',
             ['env', 'strategy', 'exposure_type']  # exposure_type: notional, leverage, concentration
+        )
+
+        self.portfolio_utilization = Gauge(
+            'quant_portfolio_utilization_percent',
+            'Portfolio position usage as percent of equity',
+            ['env']
+        )
+
+        self.portfolio_drawdown = Gauge(
+            'quant_portfolio_drawdown_percent',
+            'Current drawdown from peak equity in percent',
+            ['env']
+        )
+
+        self.portfolio_cash_ratio = Gauge(
+            'quant_portfolio_cash_ratio_percent',
+            'Cash balance as percent of total equity',
+            ['env']
         )
         
         # === 市场数据指标 ===
@@ -1039,15 +1058,17 @@ class QuantTradingMetricsService:
                     cash_balance = float(payload.get('cash_balance', 0.0))
                     total_equity = float(payload.get('total_equity', 0.0))
                     total_pnl = float(payload.get('total_pnl', 0.0))
-                    
+
                     # 更新账户状态指标
                     self.account_state.labels(env=self.env, metric="cash_balance").set(cash_balance)
                     self.account_state.labels(env=self.env, metric="total_equity").set(total_equity)
                     self.account_state.labels(env=self.env, metric="total_pnl").set(total_pnl)
-                    
-                    logger.debug("账户指标已更新", 
-                               cash_balance=cash_balance, 
-                               total_equity=total_equity, 
+
+                    self._update_portfolio_state_metrics(cash_balance, total_equity)
+
+                    logger.debug("账户指标已更新",
+                               cash_balance=cash_balance,
+                               total_equity=total_equity,
                                total_pnl=total_pnl)
                     
                 except Exception as e:
@@ -1281,6 +1302,56 @@ class QuantTradingMetricsService:
             self.account_state.labels(env=env, metric="cash_balance").set(float(cash_balance or 0.0))
             self.account_state.labels(env=env, metric="total_equity").set(float(total_equity or 0.0))
             self.account_state.labels(env=env, metric="total_pnl").set(float(total_pnl or 0.0))
+            self._update_portfolio_state_metrics(float(cash_balance or 0.0), float(total_equity or 0.0))
+
+    def _update_portfolio_state_metrics(self, cash_balance: float, total_equity: float) -> None:
+        """根据账户资产情况更新敞口、仓位、现金比例等指标"""
+
+        equity = float(total_equity or 0.0)
+        cash = float(cash_balance or 0.0)
+
+        if equity > self._peak_equity:
+            self._peak_equity = equity
+
+        # 现金比例
+        if equity > 0:
+            cash_ratio = cash / equity
+        else:
+            cash_ratio = 1.0 if cash >= 0 else 0.0
+        cash_ratio_pct = max(0.0, min(cash_ratio * 100.0, 200.0))
+        self.portfolio_cash_ratio.labels(env=self.env).set(cash_ratio_pct)
+
+        # 仓位占用与风险敞口
+        if equity > 0:
+            position_ratio = max(0.0, (equity - cash) / equity)
+        else:
+            position_ratio = 0.0
+
+        # 允许适度杠杆展示
+        position_usage_pct = max(0.0, min(position_ratio * 100.0, 300.0))
+        self.portfolio_utilization.labels(env=self.env).set(position_usage_pct)
+
+        risk_limit = max(float(getattr(self.config.risk, 'max_position_total', 1.0)), 1e-6)
+        relative_pct = min(position_ratio / risk_limit * 100.0 if risk_limit > 0 else 0.0, 300.0)
+
+        self.risk_exposure.labels(
+            env=self.env,
+            strategy='portfolio',
+            exposure_type='gross_utilization_pct'
+        ).set(position_usage_pct)
+        self.risk_exposure.labels(
+            env=self.env,
+            strategy='portfolio',
+            exposure_type='relative_limit_pct'
+        ).set(relative_pct)
+
+        # 当前回撤
+        peak_equity = max(self._peak_equity, 0.0)
+        if peak_equity > 0:
+            drawdown_pct = max(0.0, min((peak_equity - equity) / peak_equity * 100.0, 100.0))
+        else:
+            drawdown_pct = 0.0
+        self.portfolio_drawdown.labels(env=self.env).set(drawdown_pct)
 
     async def _monitor_services(self):
         """监控服务健康状态"""

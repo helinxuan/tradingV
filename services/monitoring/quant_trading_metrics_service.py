@@ -94,6 +94,7 @@ class QuantTradingMetricsService:
             "market_data": self.config.kafka_topics.format(env=env, topic_type="market"),
             "positions": self.config.kafka_topics.format(env=env, topic_type="positions"),
             "account": self.config.kafka_topics.format(env=env, topic_type="account"),
+            "risk": self.config.kafka_topics.format(env=env, topic_type="risk"),
         }
 
         # ClickHouse 客户端（用于读取持久化指标）
@@ -127,6 +128,7 @@ class QuantTradingMetricsService:
         # Prometheus 累计状态
         self._order_counter_totals: Dict[Tuple[str, str, str, str, str, str], int] = defaultdict(int)
         self._fill_counter_totals: Dict[Tuple[str, str, str, str], int] = defaultdict(int)
+        self._risk_counter_totals: Dict[Tuple[str, str, str, str], int] = defaultdict(int)
         self._position_gauge_labels: Set[Tuple[str, str, str, str]] = set()
         self._pnl_labels: Set[Tuple[str, str, str]] = set()
 
@@ -352,6 +354,7 @@ class QuantTradingMetricsService:
         self._background_tasks.extend(
             [
                 asyncio.create_task(self._monitor_orders()),
+                asyncio.create_task(self._monitor_risk_events()),
                 asyncio.create_task(self._monitor_fills()),
                 asyncio.create_task(self._monitor_market_data()),
                 asyncio.create_task(self._monitor_positions()),
@@ -670,16 +673,20 @@ class QuantTradingMetricsService:
                     
                     # 风控拦截处理
                     elif status == 'rejected':
-                        reason = payload.get('reject_reason', 'unknown')
+                        raw_reason = payload.get('reject_reason', 'unknown')
+                        reason = self._label_value(raw_reason, default='unknown')
+                        symbol_label = self._label_value(symbol)
+                        strategy_label = self._label_value(strategy, default='default')
                         self.risk_blocks_total.labels(
                             env=self.env,
-                            symbol=symbol,
-                            strategy=strategy,
+                            symbol=symbol_label,
+                            strategy=strategy_label,
                             block_reason=reason
                         ).inc()
-                        
+                        self._risk_counter_totals[(self.env, symbol_label, strategy_label, reason)] += 1
+
                         self.strategy_metrics[strategy].risk_blocks += 1
-                        
+
                         logger.info("订单被风控拦截",
                                   symbol=symbol,
                                   strategy=strategy,
@@ -696,6 +703,61 @@ class QuantTradingMetricsService:
                     
         except Exception as e:
             logger.error("订单监控出错", error=str(e))
+
+    async def _monitor_risk_events(self):
+        """监控风控拦截事件"""
+        consumer = AIOKafkaConsumer(
+            self.topics["risk"],
+            bootstrap_servers=self.kafka_bootstrap_servers,
+            group_id=f'{self.config.env.kafka_group_id_prefix}.metrics.risk',
+            auto_offset_reset='latest',
+            value_deserializer=lambda x: json.loads(x.decode('utf-8'))
+        )
+
+        self.consumers['risk'] = consumer
+
+        try:
+            await consumer.start()
+            logger.info("开始监控风控事件", topic=self.topics["risk"])
+
+            async for message in consumer:
+                try:
+                    risk_data = message.value
+                    payload = risk_data.get('payload', risk_data)
+
+                    symbol = payload.get('symbol', 'unknown')
+                    strategy = payload.get('strategy', 'unknown')
+                    reason_value = (
+                        payload.get('reason_code')
+                        or payload.get('reason')
+                        or 'unknown'
+                    )
+                    block_reason = self._label_value(reason_value, default='unknown')
+                    symbol_label = self._label_value(symbol)
+                    strategy_label = self._label_value(strategy, default='default')
+
+                    self.risk_blocks_total.labels(
+                        env=self.env,
+                        symbol=symbol_label,
+                        strategy=strategy_label,
+                        block_reason=block_reason
+                    ).inc()
+
+                    labels = (self.env, symbol_label, strategy_label, block_reason)
+                    self._risk_counter_totals[labels] += 1
+                    self.strategy_metrics[strategy].risk_blocks += 1
+
+                    logger.debug(
+                        "记录风控拦截事件",
+                        symbol=symbol,
+                        strategy=strategy,
+                        reason=block_reason,
+                    )
+                except Exception as e:
+                    logger.error("处理风控事件时出错", error=str(e))
+
+        except Exception as e:
+            logger.error("风控事件监控出错", error=str(e))
 
     async def _monitor_fills(self):
         """监控成交执行"""
@@ -1095,6 +1157,38 @@ class QuantTradingMetricsService:
                     strategy=labels[3]
                 ).inc(count - recorded)
                 self._fill_counter_totals[labels] = count
+
+        # 风控拦截累计
+        try:
+            risk_rows = self.ch_client.execute(
+                """
+                SELECT symbol, strategy, reason_code, count() AS cnt
+                FROM trading.risk_events
+                WHERE env = %(env)s AND account_id = %(account_id)s
+                GROUP BY symbol, strategy, reason_code
+                """,
+                {"env": env, "account_id": self.account_id},
+            )
+        except Exception as exc:  # pragma: no cover - 仅日志
+            logger.warning("查询风控事件数据失败", error=str(exc))
+            risk_rows = []
+
+        for symbol, strategy, reason_code, count in risk_rows:
+            labels = (
+                env,
+                self._label_value(symbol),
+                self._label_value(strategy, default="default"),
+                self._label_value(reason_code, default="unknown"),
+            )
+            recorded = self._risk_counter_totals.get(labels, 0)
+            if count > recorded:
+                self.risk_blocks_total.labels(
+                    env=labels[0],
+                    symbol=labels[1],
+                    strategy=labels[2],
+                    block_reason=labels[3],
+                ).inc(count - recorded)
+                self._risk_counter_totals[labels] = count
 
         # 最新持仓快照
         latest_position_ts = None

@@ -188,6 +188,33 @@ ORDER BY timestamp
 TTL timestamp + INTERVAL 90 DAY
 COMMENT '账户快照表';
 
+-- 风控事件表
+CREATE TABLE IF NOT EXISTS trading.risk_events (
+    event_id String COMMENT '事件ID',
+    event_time DateTime COMMENT '拦截时间',
+    symbol String COMMENT '股票代码',
+    strategy String COMMENT '策略名称',
+    side String COMMENT '方向 (buy/sell)',
+    order_quantity Int32 COMMENT '拟交易数量 (可为负表示卖出)',
+    notional Float64 COMMENT '拟交易名义金额',
+    reason_code String COMMENT '风控原因代码',
+    reason String COMMENT '风控原因描述',
+    context String COMMENT '风控上下文(JSON)',
+    signal_id String COMMENT '信号ID',
+    signal_strength Float64 COMMENT '信号强度',
+    target_position Float64 COMMENT '目标仓位',
+    signal_time DateTime COMMENT '信号时间',
+    account_id String COMMENT '账户ID',
+    user_id String COMMENT '用户ID',
+    env String COMMENT '环境标识',
+    trace_id String COMMENT '追踪ID',
+    ingest_time DateTime64(3) DEFAULT now64(3) COMMENT '摄入时间'
+) ENGINE = ReplacingMergeTree(ingest_time)
+PARTITION BY toYYYYMM(event_time)
+ORDER BY (event_time, symbol, strategy, reason_code)
+TTL event_time + INTERVAL 180 DAY
+COMMENT '风控拦截事件表';
+
 -- 系统状态表
 CREATE TABLE IF NOT EXISTS trading.system_state (
     timestamp DateTime COMMENT '记录时间',

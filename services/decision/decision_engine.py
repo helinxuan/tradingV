@@ -753,11 +753,13 @@ class DecisionEngine:
                 reason=risk_result.reason,
                 context=risk_result.context,
             )
+            self.last_error = risk_result.reason
+            await self._record_risk_block(intent, risk_result, envelope.trace_id)
             return
 
         order = self._create_order_payload(intent)
         # 使用信号传递过来的 trace_id，保持完整的链路追踪
-        logger.info("发送订单", 
+        logger.info("发送订单",
                    symbol=signal.symbol,
                    使用的trace_id=envelope.trace_id,
                    client_oid=order.get('client_oid'))
@@ -919,6 +921,82 @@ class DecisionEngine:
             order["metadata"] = intent.signal.metadata
 
         return order
+
+    @staticmethod
+    def _normalize_risk_reason(reason: str) -> str:
+        if not reason:
+            return "unknown"
+        normalized = reason.strip().lower()
+        for char in (" ", "-", "(", ")", "/", ":", ","):
+            normalized = normalized.replace(char, "_")
+        while "__" in normalized:
+            normalized = normalized.replace("__", "_")
+        normalized = normalized.strip("_")
+        return normalized or "unknown"
+
+    async def _record_risk_block(
+        self,
+        intent: OrderIntent,
+        risk_result: RiskCheckResult,
+        trace_id: Optional[str],
+    ) -> None:
+        """将风控拦截事件写入持久化链路。"""
+
+        topic = self.config.kafka_topics.format(
+            env=self.config.env.env,
+            topic_type="risk",
+        )
+
+        event_time = datetime.now(timezone.utc)
+        reason_code = self._normalize_risk_reason(risk_result.reason)
+        signal = intent.signal
+        target_position = signal.target_position
+        payload: Dict[str, Any] = {
+            "event_id": TraceIdGenerator.generate_meaningful_trace_id(
+                symbol=signal.symbol,
+                strategy=signal.strategy,
+                direction="L" if intent.order_quantity > 0 else "S" if intent.order_quantity < 0 else "F",
+            ),
+            "event_time": event_time.isoformat(),
+            "symbol": signal.symbol,
+            "strategy": signal.strategy,
+            "side": intent.side,
+            "order_quantity": intent.order_quantity,
+            "notional": round(intent.notional, 2),
+            "reason_code": reason_code,
+            "reason": risk_result.reason,
+            "context": risk_result.context,
+            "signal_id": signal.signal_id,
+            "signal_strength": signal.signal_strength,
+            "target_position": target_position,
+            "signal_timestamp": signal.timestamp.isoformat(),
+            "account_id": self.account_id,
+            "user_id": self.user_id,
+        }
+
+        try:
+            await self.producer.send_message(
+                topic=topic,
+                payload=payload,
+                key=signal.symbol,
+                source="decision_engine",
+                trace_id=trace_id,
+            )
+            logger.info(
+                "Recorded risk block",
+                symbol=signal.symbol,
+                strategy=signal.strategy,
+                reason=reason_code,
+                trace_id=trace_id,
+            )
+        except Exception as exc:
+            logger.error(
+                "Failed to persist risk block",
+                symbol=signal.symbol,
+                strategy=signal.strategy,
+                reason=risk_result.reason,
+                error=str(exc),
+            )
 
     async def _send_order(self, order: Dict[str, Any], trace_id: Optional[str] = None):
         topic = self.config.kafka_topics.format(

@@ -12,12 +12,13 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 
 import asyncio
 import json
+import math
 import os
 import time
 import aiohttp
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 import pytz
-from collections import defaultdict, deque
+from collections import OrderedDict, defaultdict, deque
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Set, Tuple
 
@@ -136,6 +137,20 @@ class QuantTradingMetricsService:
         self.fill_buffer = deque(maxlen=1000)
         self.performance_buffer = deque(maxlen=100)
 
+        self.latest_positions_snapshot: Dict[Tuple[str, str], Dict[str, float]] = {}
+        self._exposure_ratio_labels: Set[Tuple[str, str, str]] = set()
+        self._exposure_notional_labels: Set[Tuple[str, str, str]] = set()
+        self._risk_exposure_labels: Set[Tuple[str, str, str]] = set()
+
+        self._latest_cash_balance: float = 0.0
+        self._latest_total_equity: float = 0.0
+        self._drawdown_day: Optional[date] = None
+        self._equity_peak_today: float = 0.0
+        self._max_drawdown_today: float = 0.0
+
+        self._order_event_tracker: OrderedDict[str, Set[str]] = OrderedDict()
+        self._order_event_cache_limit = 10000
+
         # 服务健康检查
         self.service_health = {}
         self.services = {
@@ -172,7 +187,36 @@ class QuantTradingMetricsService:
             dt = dt.replace(tzinfo=timezone.utc)
         dt_cn = dt.astimezone(pytz.timezone("Asia/Shanghai"))
         return dt_cn.strftime("%Y-%m-%d %H:%M:%S")
-        
+
+    @staticmethod
+    def _parse_timestamp(value: Any) -> Optional[datetime]:
+        """将多种时间类型解析为UTC时区的datetime。"""
+
+        if value is None:
+            return None
+
+        try:
+            if isinstance(value, datetime):
+                if value.tzinfo is None:
+                    return value.replace(tzinfo=timezone.utc)
+                return value.astimezone(timezone.utc)
+            if isinstance(value, (int, float)):
+                return datetime.fromtimestamp(float(value), tz=timezone.utc)
+            if isinstance(value, str):
+                text = value.strip()
+                if not text:
+                    return None
+                if text.endswith('Z'):
+                    text = text[:-1] + '+00:00'
+                parsed = datetime.fromisoformat(text)
+                if parsed.tzinfo is None:
+                    parsed = parsed.replace(tzinfo=timezone.utc)
+                return parsed.astimezone(timezone.utc)
+        except Exception:
+            return None
+
+        return None
+
     def _setup_prometheus_metrics(self):
         """设置Prometheus指标"""
         
@@ -253,6 +297,24 @@ class QuantTradingMetricsService:
             'Order event time as epoch seconds',
             ['env', 'symbol', 'side', 'order_type', 'strategy', 'quantity', 'price', 'client_oid', 'trace_id']
         )
+
+        self.order_submission_total = Counter(
+            'quant_order_submission_total',
+            'Orders submitted to broker',
+            ['env', 'strategy']
+        )
+
+        self.order_reject_total = Counter(
+            'quant_order_reject_total',
+            'Orders rejected or failed by reason',
+            ['env', 'strategy', 'reason']
+        )
+
+        self.order_filled_total = Counter(
+            'quant_order_filled_total',
+            'Orders fully filled',
+            ['env', 'strategy']
+        )
         
         self.fills_total = Counter(
             'quant_fills_total',
@@ -284,6 +346,24 @@ class QuantTradingMetricsService:
             'quant_risk_exposure',
             'Current risk exposure',
             ['env', 'strategy', 'exposure_type']  # exposure_type: notional, leverage, concentration
+        )
+
+        self.account_risk_state = Gauge(
+            'quant_account_risk_state',
+            'Account level risk metrics such as drawdown, leverage and cash ratio',
+            ['env', 'metric']
+        )
+
+        self.position_exposure_ratio = Gauge(
+            'quant_position_exposure_ratio',
+            'Position exposure ratio relative to account equity',
+            ['env', 'strategy', 'symbol']
+        )
+
+        self.position_exposure_notional = Gauge(
+            'quant_position_exposure_notional',
+            'Position exposure in notional terms',
+            ['env', 'strategy', 'symbol']
         )
         
         # === 市场数据指标 ===
@@ -578,7 +658,14 @@ class QuantTradingMetricsService:
                     client_oid = payload.get('client_oid', 'unknown')
                     quantity = payload.get('quantity', 0)
                     price = payload.get('price', 0)
-                    
+
+                    symbol_label = self._label_value(symbol)
+                    side_label = self._label_value(side)
+                    strategy_label = self._label_value(strategy, default="default")
+                    status_label = self._label_value(status, default="pending")
+                    order_type_label = self._label_value(order_type, default="market")
+                    client_oid_label = self._label_value(client_oid)
+
                     # 转换为字符串标签 (Prometheus标签必须是字符串)
                     quantity_str = f"{quantity:.0f}" if isinstance(quantity, (int, float)) else str(quantity)
                     price_str = f"{price:.2f}" if isinstance(price, (int, float)) else str(price)
@@ -588,21 +675,33 @@ class QuantTradingMetricsService:
                     # 订单统计
                     order_labels = (
                         self.env,
-                        symbol,
-                        side,
-                        order_type,
-                        strategy,
-                        status,
+                        symbol_label,
+                        side_label,
+                        order_type_label,
+                        strategy_label,
+                        status_label,
                     )
                     self.orders_total.labels(
                         env=self.env,
-                        symbol=symbol,
-                        side=side,
-                        order_type=order_type,
-                        strategy=strategy,
-                        status=status
+                        symbol=symbol_label,
+                        side=side_label,
+                        order_type=order_type_label,
+                        strategy=strategy_label,
+                        status=status_label
                     ).inc()
                     self._order_counter_totals[order_labels] += 1
+
+                    order_key = client_oid_label if client_oid_label != 'unknown' else trace_id
+                    if not order_key or order_key == 'unknown':
+                        fallback = (
+                            payload.get('order_id')
+                            or payload.get('broker_oid')
+                            or payload.get('create_time')
+                        )
+                        if fallback:
+                            order_key = str(fallback)
+                        else:
+                            order_key = f"{symbol_label}-{int(time.time() * 1000)}"
 
                     # 设置订单创建时间（epoch秒）
                     try:
@@ -623,25 +722,30 @@ class QuantTradingMetricsService:
 
                     self.orders_event_time.labels(
                         env=self.env,
-                        symbol=symbol,
-                        side=side,
-                        order_type=order_type,
-                        strategy=strategy,
+                        symbol=symbol_label,
+                        side=side_label,
+                        order_type=order_type_label,
+                        strategy=strategy_label,
                         quantity=quantity_str,
                         price=price_str,
-                        client_oid=client_oid,
+                        client_oid=client_oid_label,
                         trace_id=trace_id
                     ).set(event_ms)
-                    
+
                     # 新订单处理
                     if status in ['pending', 'new', None]:
+                        if self._mark_order_event(order_key, 'submitted'):
+                            self.order_submission_total.labels(
+                                env=self.env,
+                                strategy=strategy_label,
+                            ).inc()
                         # 计算执行延迟
                         if trace_id and trace_id != 'unknown':
-                            self._calculate_execution_latency(trace_id, symbol, strategy)
-                        
+                            self._calculate_execution_latency(trace_id, symbol_label, strategy_label)
+
                         # 更新策略统计
                         self.strategy_metrics[strategy].orders_placed += 1
-                        
+
                         # 缓存订单 - 使用订单的实际创建时间
                         order_create_time = payload.get('create_time')
                         if order_create_time:
@@ -656,40 +760,66 @@ class QuantTradingMetricsService:
                             order_time = datetime.now()  # 没有时间戳时使用当前时间
                             
                         order_record = {
-                            'symbol': symbol,
-                            'side': side,
-                            'strategy': strategy,
+                            'symbol': symbol_label,
+                            'side': side_label,
+                            'strategy': strategy_label,
                             'client_oid': payload.get('client_oid'),
                             'timestamp': order_time,
                             'quantity': payload.get('quantity', 0)
                         }
                         self.order_buffer.append(order_record)
-                        
+
                         # 更新符号活动
-                        self.symbol_activity[symbol]['orders'] += 1
-                    
-                    # 风控拦截处理
-                    elif status == 'rejected':
-                        reason = payload.get('reject_reason', 'unknown')
-                        self.risk_blocks_total.labels(
-                            env=self.env,
-                            symbol=symbol,
-                            strategy=strategy,
-                            block_reason=reason
-                        ).inc()
-                        
-                        self.strategy_metrics[strategy].risk_blocks += 1
-                        
-                        logger.info("订单被风控拦截",
-                                  symbol=symbol,
-                                  strategy=strategy,
-                                  reason=reason)
-                    
+                        self.symbol_activity[symbol_label]['orders'] += 1
+
+                    # 风控拦截/拒单处理
+                    elif status in ['rejected', 'failed']:
+                        reason_raw = (
+                            payload.get('reject_reason')
+                            or payload.get('error_code')
+                            or status
+                        )
+                        reason_label = self._label_value(reason_raw, default=status)
+
+                        if self._mark_order_event(order_key, f"reject:{reason_label}"):
+                            self.order_reject_total.labels(
+                                env=self.env,
+                                strategy=strategy_label,
+                                reason=reason_label,
+                            ).inc()
+
+                        if status == 'rejected':
+                            self.risk_blocks_total.labels(
+                                env=self.env,
+                                symbol=symbol_label,
+                                strategy=strategy_label,
+                                block_reason=reason_label
+                            ).inc()
+
+                            self.strategy_metrics[strategy].risk_blocks += 1
+
+                            logger.info("订单被风控拦截",
+                                        symbol=symbol_label,
+                                        strategy=strategy_label,
+                                        reason=reason_label)
+                        else:
+                            logger.warning("订单执行失败",
+                                           symbol=symbol_label,
+                                           strategy=strategy_label,
+                                           reason=reason_label)
+
+                    elif status == 'filled':
+                        if self._mark_order_event(order_key, 'filled'):
+                            self.order_filled_total.labels(
+                                env=self.env,
+                                strategy=strategy_label,
+                            ).inc()
+
                     logger.debug("处理订单消息",
-                               symbol=symbol,
-                               side=side,
-                               strategy=strategy,
-                               status=status)
+                               symbol=symbol_label,
+                               side=side_label,
+                               strategy=strategy_label,
+                               status=status_label)
                     
                 except Exception as e:
                     logger.error("处理订单消息时出错", error=str(e))
@@ -725,7 +855,13 @@ class QuantTradingMetricsService:
                     client_oid = payload.get('client_oid', 'unknown')
                     fill_price = payload.get('fill_price', 0.0)
                     fill_quantity = payload.get('fill_quantity', 0.0)
-                    
+
+                    symbol_label = self._label_value(symbol)
+                    side_label = self._label_value(side)
+                    strategy_label = self._label_value(strategy, default="default")
+                    client_oid_label = self._label_value(client_oid)
+                    order_type_label = self._label_value(payload.get('order_type', 'market'), default="market")
+
                     # 过滤无效的成交记录（与持久化服务保持一致）
                     if fill_quantity <= 0:
                         logger.debug("Skip fill metrics due to zero quantity", client_oid=client_oid)
@@ -746,17 +882,17 @@ class QuantTradingMetricsService:
                     # 成交统计
                     fill_labels = (
                         self.env,
-                        symbol,
-                        side,
-                        strategy,
+                        symbol_label,
+                        side_label,
+                        strategy_label,
                         quantity_str,
                         price_str,
                     )
                     self.fills_total.labels(
                         env=self.env,
-                        symbol=symbol,
-                        side=side,
-                        strategy=strategy
+                        symbol=symbol_label,
+                        side=side_label,
+                        strategy=strategy_label
                     ).inc()
                     self._fill_counter_totals[fill_labels] += 1
 
@@ -779,22 +915,22 @@ class QuantTradingMetricsService:
 
                     self.fills_event_time.labels(
                         env=self.env,
-                        symbol=symbol,
-                        side=side,
-                        order_type=payload.get('order_type', 'market'),
-                        strategy=strategy,
+                        symbol=symbol_label,
+                        side=side_label,
+                        order_type=order_type_label,
+                        strategy=strategy_label,
                         quantity=quantity_str,
                         price=price_str,
-                        client_oid=client_oid,
+                        client_oid=client_oid_label,
                         trace_id=trace_id
                     ).set(event_ms)
-                    
+
                     # 更新策略统计
                     self.strategy_metrics[strategy].fills_received += 1
-                    
+
                     # 更新符号活动
-                    self.symbol_activity[symbol]['fills'] += 1
-                    
+                    self.symbol_activity[symbol_label]['fills'] += 1
+
                     # 缓存成交记录 - 使用成交的实际时间
                     fill_time = payload.get('fill_time')
                     if fill_time:
@@ -809,19 +945,19 @@ class QuantTradingMetricsService:
                         fill_timestamp = datetime.now()  # 没有时间戳时使用当前时间
                         
                     fill_record = {
-                        'symbol': symbol,
-                        'side': side,
-                        'strategy': strategy,
+                        'symbol': symbol_label,
+                        'side': side_label,
+                        'strategy': strategy_label,
                         'timestamp': fill_timestamp,
                         'price': fill_price,
                         'quantity': fill_quantity
                     }
                     self.fill_buffer.append(fill_record)
-                    
+
                     logger.debug("处理成交",
-                               symbol=symbol,
-                               side=side,
-                               strategy=strategy,
+                               symbol=symbol_label,
+                               side=side_label,
+                               strategy=strategy_label,
                                price=fill_price,
                                quantity=fill_quantity)
                     
@@ -907,43 +1043,67 @@ class QuantTradingMetricsService:
                     quantity = float(payload.get('quantity', 0.0))
                     unrealized_pnl = float(payload.get('unrealized_pnl', 0.0))
                     realized_pnl = float(payload.get('realized_pnl', 0.0))
-                    
+                    market_value = float(payload.get('market_value', 0.0))
+
+                    symbol_label = self._label_value(symbol)
+                    strategy_label = self._label_value(strategy, default="default")
+
                     # 更新持仓指标
                     side = "long" if quantity >= 0 else "short"
                     if quantity != 0:
                         self.position_sizes.labels(
                             env=self.env,
-                            strategy=strategy,
-                            symbol=symbol,
+                            strategy=strategy_label,
+                            symbol=symbol_label,
                             side=side
                         ).set(abs(quantity))
                     else:
                         # 持仓为0时清零
                         self.position_sizes.labels(
                             env=self.env,
-                            strategy=strategy,
-                            symbol=symbol,
+                            strategy=strategy_label,
+                            symbol=symbol_label,
                             side="long"
                         ).set(0)
                         self.position_sizes.labels(
                             env=self.env,
-                            strategy=strategy,
-                            symbol=symbol,
+                            strategy=strategy_label,
+                            symbol=symbol_label,
                             side="short"
                         ).set(0)
-                    
+
                     # 更新PnL指标
                     total_pnl = unrealized_pnl + realized_pnl
                     self.realtime_pnl.labels(
                         env=self.env,
-                        strategy=strategy,
-                        symbol=symbol
+                        strategy=strategy_label,
+                        symbol=symbol_label
                     ).set(total_pnl)
-                    
-                    logger.debug("持仓指标已更新", 
-                               symbol=symbol, 
-                               strategy=strategy, 
-                               quantity=quantity, 
+
+                    if quantity != 0:
+                        notional = market_value
+                        if notional <= 0:
+                            price_hint = float(
+                                payload.get('last_price')
+                                or payload.get('price')
+                                or payload.get('avg_cost')
+                                or 0.0
+                            )
+                            notional = abs(quantity) * max(price_hint, 0.0)
+                        signed_exposure = math.copysign(abs(notional), quantity)
+                        self.latest_positions_snapshot[(strategy_label, symbol_label)] = {
+                            'notional': abs(signed_exposure),
+                            'signed_exposure': signed_exposure,
+                        }
+                    else:
+                        self.latest_positions_snapshot.pop((strategy_label, symbol_label), None)
+
+                    self._recalculate_exposure_metrics()
+
+                    logger.debug("持仓指标已更新",
+                               symbol=symbol_label,
+                               strategy=strategy_label,
+                               quantity=quantity,
                                pnl=total_pnl)
                     
                 except Exception as e:
@@ -982,10 +1142,14 @@ class QuantTradingMetricsService:
                     self.account_state.labels(env=self.env, metric="cash_balance").set(cash_balance)
                     self.account_state.labels(env=self.env, metric="total_equity").set(total_equity)
                     self.account_state.labels(env=self.env, metric="total_pnl").set(total_pnl)
-                    
-                    logger.debug("账户指标已更新", 
-                               cash_balance=cash_balance, 
-                               total_equity=total_equity, 
+
+                    account_ts = payload.get('timestamp') or account_data.get('timestamp')
+                    parsed_ts = self._parse_timestamp(account_ts)
+                    self._update_account_metrics(cash_balance, total_equity, parsed_ts)
+
+                    logger.debug("账户指标已更新",
+                               cash_balance=cash_balance,
+                               total_equity=total_equity,
                                total_pnl=total_pnl)
                     
                 except Exception as e:
@@ -1114,7 +1278,7 @@ class QuantTradingMetricsService:
             try:
                 position_rows = self.ch_client.execute(
                     """
-                    SELECT symbol, strategy, quantity, unrealized_pnl, realized_pnl
+                    SELECT symbol, strategy, quantity, avg_cost, market_value, unrealized_pnl, realized_pnl
                     FROM trading.positions_snapshot
                     WHERE env = %(env)s AND account_id = %(account_id)s AND timestamp = %(ts)s
                     """,
@@ -1124,7 +1288,9 @@ class QuantTradingMetricsService:
                 logger.warning("查询持仓快照失败", error=str(exc))
                 position_rows = []
 
-            for symbol, strategy, quantity, unrealized_pnl, realized_pnl in position_rows:
+            positions_snapshot: Dict[Tuple[str, str], Dict[str, float]] = {}
+
+            for symbol, strategy, quantity, avg_cost, market_value, unrealized_pnl, realized_pnl in position_rows:
                 symbol_label = self._label_value(symbol)
                 strategy_label = self._label_value(strategy, default="default")
                 qty = float(quantity or 0.0)
@@ -1137,6 +1303,14 @@ class QuantTradingMetricsService:
                         symbol=symbol_label,
                         side=side_label,
                     ).set(abs(qty))
+                    notional = float(market_value or 0.0)
+                    if notional <= 0 and qty != 0:
+                        notional = abs(qty) * float(avg_cost or 0.0)
+                    signed_exposure = math.copysign(abs(notional), qty)
+                    positions_snapshot[(strategy_label, symbol_label)] = {
+                        'notional': abs(signed_exposure),
+                        'signed_exposure': signed_exposure,
+                    }
                 pnl_value = float(unrealized_pnl or 0.0) + float(realized_pnl or 0.0)
                 self.realtime_pnl.labels(
                     env=env,
@@ -1144,6 +1318,11 @@ class QuantTradingMetricsService:
                     symbol=symbol_label,
                 ).set(pnl_value)
                 active_pnl_labels.add((env, strategy_label, symbol_label))
+
+            if positions_snapshot:
+                self.latest_positions_snapshot = positions_snapshot
+            else:
+                self.latest_positions_snapshot.clear()
 
         stale_labels = self._position_gauge_labels - active_labels
         for label in stale_labels:
@@ -1170,7 +1349,7 @@ class QuantTradingMetricsService:
         try:
             account_rows = self.ch_client.execute(
                 """
-                SELECT cash_balance, total_equity, total_pnl
+                SELECT timestamp, cash_balance, total_equity, total_pnl
                 FROM trading.account_snapshot
                 WHERE env = %(env)s AND account_id = %(account_id)s
                 ORDER BY timestamp DESC
@@ -1183,10 +1362,28 @@ class QuantTradingMetricsService:
             account_rows = []
 
         if account_rows:
-            cash_balance, total_equity, total_pnl = account_rows[0]
-            self.account_state.labels(env=env, metric="cash_balance").set(float(cash_balance or 0.0))
-            self.account_state.labels(env=env, metric="total_equity").set(float(total_equity or 0.0))
-            self.account_state.labels(env=env, metric="total_pnl").set(float(total_pnl or 0.0))
+            snapshot_ts, cash_balance, total_equity, total_pnl = account_rows[0]
+            cash_balance_val = float(cash_balance or 0.0)
+            total_equity_val = float(total_equity or 0.0)
+            total_pnl_val = float(total_pnl or 0.0)
+
+            self.account_state.labels(env=env, metric="cash_balance").set(cash_balance_val)
+            self.account_state.labels(env=env, metric="total_equity").set(total_equity_val)
+            self.account_state.labels(env=env, metric="total_pnl").set(total_pnl_val)
+
+            parsed_ts = snapshot_ts
+            if isinstance(parsed_ts, datetime) and parsed_ts.tzinfo is None:
+                parsed_ts = parsed_ts.replace(tzinfo=timezone.utc)
+            elif not isinstance(parsed_ts, datetime):
+                parsed_ts = None
+
+            self._update_account_metrics(
+                cash_balance_val,
+                total_equity_val,
+                parsed_ts if isinstance(parsed_ts, datetime) else None,
+            )
+
+        self._recalculate_exposure_metrics()
 
     async def _monitor_services(self):
         """监控服务健康状态"""
@@ -1291,9 +1488,219 @@ class QuantTradingMetricsService:
                     env=self.env,
                     strategy='all'
                 ).set(active_symbols_count)
-                
+
             except Exception as e:
                 logger.error("更新衍生指标时出错", error=str(e))
+
+    def _mark_order_event(self, order_key: str, event: str) -> bool:
+        """记录订单事件，避免重复计数，同时控制缓存规模。"""
+
+        if not order_key or order_key == 'unknown':
+            return True
+
+        events = self._order_event_tracker.get(order_key)
+        if events is None:
+            events = set()
+            self._order_event_tracker[order_key] = events
+        if event in events:
+            return False
+
+        events.add(event)
+        self._order_event_tracker.move_to_end(order_key)
+        while len(self._order_event_tracker) > self._order_event_cache_limit:
+            self._order_event_tracker.popitem(last=False)
+        return True
+
+    def _update_account_metrics(
+        self,
+        cash_balance: float,
+        total_equity: float,
+        timestamp: Optional[datetime] = None,
+    ) -> None:
+        """更新账户级风险指标并触发衍生指标计算。"""
+
+        self._latest_cash_balance = float(cash_balance)
+        self._latest_total_equity = float(total_equity)
+
+        now = timestamp or datetime.now(timezone.utc)
+        if now.tzinfo is None:
+            now = now.replace(tzinfo=timezone.utc)
+        current_day = now.astimezone(timezone.utc).date()
+
+        if self._drawdown_day != current_day:
+            self._drawdown_day = current_day
+            self._equity_peak_today = total_equity
+            self._max_drawdown_today = 0.0
+        else:
+            self._equity_peak_today = max(self._equity_peak_today, total_equity)
+
+        drawdown = 0.0
+        if self._equity_peak_today > 0:
+            drawdown = max((self._equity_peak_today - total_equity) / self._equity_peak_today, 0.0)
+        self._max_drawdown_today = max(self._max_drawdown_today, drawdown)
+
+        self.account_risk_state.labels(env=self.env, metric='current_drawdown').set(drawdown)
+        self.account_risk_state.labels(env=self.env, metric='max_drawdown').set(self._max_drawdown_today)
+
+        self._recalculate_exposure_metrics()
+
+    def _recalculate_exposure_metrics(self) -> None:
+        """根据最新持仓与账户数据计算敞口、杠杆等风险指标。"""
+
+        total_equity = self._latest_total_equity
+        cash_balance = self._latest_cash_balance
+
+        gross_exposure = 0.0
+        net_exposure = 0.0
+        max_concentration = 0.0
+        strategy_gross: Dict[str, float] = defaultdict(float)
+        strategy_net: Dict[str, float] = defaultdict(float)
+
+        new_ratio_labels: Set[Tuple[str, str, str]] = set()
+        new_notional_labels: Set[Tuple[str, str, str]] = set()
+        new_risk_labels: Set[Tuple[str, str, str]] = set()
+
+        for (strategy_label, symbol_label), data in self.latest_positions_snapshot.items():
+            notional = float(max(data.get('notional', 0.0), 0.0))
+            signed = float(data.get('signed_exposure', 0.0))
+
+            gross_exposure += notional
+            net_exposure += signed
+
+            strategy_gross[strategy_label] += notional
+            strategy_net[strategy_label] += signed
+
+            ratio = notional / total_equity if total_equity > 0 else 0.0
+            self.position_exposure_ratio.labels(
+                env=self.env,
+                strategy=strategy_label,
+                symbol=symbol_label,
+            ).set(ratio)
+            self.position_exposure_notional.labels(
+                env=self.env,
+                strategy=strategy_label,
+                symbol=symbol_label,
+            ).set(notional)
+
+            new_ratio_labels.add((self.env, strategy_label, symbol_label))
+            new_notional_labels.add((self.env, strategy_label, symbol_label))
+
+            max_concentration = max(max_concentration, ratio)
+
+        # 清理过期的敞口标签
+        stale_ratio = self._exposure_ratio_labels - new_ratio_labels
+        for env_label, strategy_label, symbol_label in stale_ratio:
+            self.position_exposure_ratio.labels(
+                env=env_label,
+                strategy=strategy_label,
+                symbol=symbol_label,
+            ).set(0.0)
+        self._exposure_ratio_labels = new_ratio_labels
+
+        stale_notional = self._exposure_notional_labels - new_notional_labels
+        for env_label, strategy_label, symbol_label in stale_notional:
+            self.position_exposure_notional.labels(
+                env=env_label,
+                strategy=strategy_label,
+                symbol=symbol_label,
+            ).set(0.0)
+        self._exposure_notional_labels = new_notional_labels
+
+        gross_ratio = gross_exposure / total_equity if total_equity > 0 else 0.0
+        net_leverage = abs(net_exposure) / total_equity if total_equity > 0 else 0.0
+        cash_ratio = cash_balance / total_equity if total_equity > 0 else 0.0
+
+        self.account_risk_state.labels(env=self.env, metric='gross_exposure_ratio').set(gross_ratio)
+        self.account_risk_state.labels(env=self.env, metric='gross_exposure_value').set(gross_exposure)
+        self.account_risk_state.labels(env=self.env, metric='net_exposure_value').set(net_exposure)
+        self.account_risk_state.labels(env=self.env, metric='net_leverage').set(net_leverage)
+        self.account_risk_state.labels(env=self.env, metric='cash_ratio').set(cash_ratio)
+        self.account_risk_state.labels(env=self.env, metric='max_single_concentration').set(max_concentration)
+
+        # 按策略写入敞口指标
+        for strategy_label, value in strategy_gross.items():
+            new_risk_labels.add((self.env, strategy_label, 'gross_notional'))
+            self.risk_exposure.labels(
+                env=self.env,
+                strategy=strategy_label,
+                exposure_type='gross_notional',
+            ).set(value)
+
+            ratio = value / total_equity if total_equity > 0 else 0.0
+            new_risk_labels.add((self.env, strategy_label, 'gross_ratio'))
+            self.risk_exposure.labels(
+                env=self.env,
+                strategy=strategy_label,
+                exposure_type='gross_ratio',
+            ).set(ratio)
+
+        for strategy_label, value in strategy_net.items():
+            new_risk_labels.add((self.env, strategy_label, 'net_notional'))
+            self.risk_exposure.labels(
+                env=self.env,
+                strategy=strategy_label,
+                exposure_type='net_notional',
+            ).set(value)
+
+            leverage = abs(value) / total_equity if total_equity > 0 else 0.0
+            new_risk_labels.add((self.env, strategy_label, 'net_leverage'))
+            self.risk_exposure.labels(
+                env=self.env,
+                strategy=strategy_label,
+                exposure_type='net_leverage',
+            ).set(leverage)
+
+        # 汇总策略=all
+        new_risk_labels.add((self.env, 'all', 'gross_notional'))
+        self.risk_exposure.labels(
+            env=self.env,
+            strategy='all',
+            exposure_type='gross_notional',
+        ).set(gross_exposure)
+
+        new_risk_labels.add((self.env, 'all', 'gross_ratio'))
+        self.risk_exposure.labels(
+            env=self.env,
+            strategy='all',
+            exposure_type='gross_ratio',
+        ).set(gross_ratio)
+
+        new_risk_labels.add((self.env, 'all', 'net_notional'))
+        self.risk_exposure.labels(
+            env=self.env,
+            strategy='all',
+            exposure_type='net_notional',
+        ).set(net_exposure)
+
+        new_risk_labels.add((self.env, 'all', 'net_leverage'))
+        self.risk_exposure.labels(
+            env=self.env,
+            strategy='all',
+            exposure_type='net_leverage',
+        ).set(net_leverage)
+
+        new_risk_labels.add((self.env, 'all', 'cash_ratio'))
+        self.risk_exposure.labels(
+            env=self.env,
+            strategy='all',
+            exposure_type='cash_ratio',
+        ).set(cash_ratio)
+
+        new_risk_labels.add((self.env, 'all', 'max_concentration'))
+        self.risk_exposure.labels(
+            env=self.env,
+            strategy='all',
+            exposure_type='max_concentration',
+        ).set(max_concentration)
+
+        stale_risk = self._risk_exposure_labels - new_risk_labels
+        for env_label, strategy_label, exposure_type in stale_risk:
+            self.risk_exposure.labels(
+                env=env_label,
+                strategy=strategy_label,
+                exposure_type=exposure_type,
+            ).set(0.0)
+        self._risk_exposure_labels = new_risk_labels
 
     def _calculate_execution_latency(self, trace_id: str, symbol: str, strategy: str):
         """计算执行延迟"""

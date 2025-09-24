@@ -24,6 +24,713 @@
       "fieldConfig": {
         "defaults": {
           "color": {
+            "mode": "thresholds"
+          },
+          "decimals": 2,
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 0.03
+              },
+              {
+                "color": "orange",
+                "value": 0.05
+              },
+              {
+                "color": "red",
+                "value": 0.08
+              }
+            ]
+          },
+          "unit": "percentunit"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 5,
+        "w": 6,
+        "x": 0,
+        "y": 0
+      },
+      "id": 30,
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "center",
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "value_and_name"
+      },
+      "pluginVersion": "11.2.0",
+      "targets": [
+        {
+          "expr": "quant_account_risk_state{env=\"$env\", metric=\"current_drawdown\"}",
+          "legendFormat": "当前回撤",
+          "refId": "A"
+        }
+      ],
+      "title": "⚠️ 当前回撤",
+      "type": "stat"
+    },
+    {
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "decimals": 2,
+          "mappings": [],
+          "max": 1,
+          "min": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 0.9
+              },
+              {
+                "color": "red",
+                "value": 0.95
+              }
+            ]
+          },
+          "unit": "percentunit"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 5,
+        "w": 6,
+        "x": 6,
+        "y": 0
+      },
+      "id": 31,
+      "options": {
+        "minVizHeight": 75,
+        "minVizWidth": 75,
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "showThresholdLabels": false,
+        "showThresholdMarkers": true,
+        "text": {},
+        "textMode": "auto"
+      },
+      "pluginVersion": "11.2.0",
+      "targets": [
+        {
+          "expr": "quant_account_risk_state{env=\"$env\", metric=\"gross_exposure_ratio\"}",
+          "legendFormat": "总仓位占用",
+          "refId": "A"
+        }
+      ],
+      "title": "📦 总仓位占用",
+      "type": "gauge"
+    },
+    {
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "decimals": 2,
+          "mappings": [],
+          "max": 3,
+          "min": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 1.0
+              },
+              {
+                "color": "orange",
+                "value": 1.5
+              },
+              {
+                "color": "red",
+                "value": 2.0
+              }
+            ]
+          },
+          "unit": "none"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 5,
+        "w": 6,
+        "x": 12,
+        "y": 0
+      },
+      "id": 32,
+      "options": {
+        "minVizHeight": 75,
+        "minVizWidth": 75,
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "showThresholdLabels": false,
+        "showThresholdMarkers": true,
+        "text": {},
+        "textMode": "auto"
+      },
+      "pluginVersion": "11.2.0",
+      "targets": [
+        {
+          "expr": "quant_account_risk_state{env=\"$env\", metric=\"net_leverage\"}",
+          "legendFormat": "净杠杆",
+          "refId": "A"
+        }
+      ],
+      "title": "🧮 净杠杆",
+      "type": "gauge"
+    },
+    {
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "decimals": 2,
+          "mappings": [],
+          "max": 1,
+          "min": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "red",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 0.05
+              },
+              {
+                "color": "green",
+                "value": 0.1
+              }
+            ]
+          },
+          "unit": "percentunit"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 5,
+        "w": 6,
+        "x": 18,
+        "y": 0
+      },
+      "id": 33,
+      "options": {
+        "minVizHeight": 75,
+        "minVizWidth": 75,
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "showThresholdLabels": false,
+        "showThresholdMarkers": true,
+        "text": {},
+        "textMode": "auto"
+      },
+      "pluginVersion": "11.2.0",
+      "targets": [
+        {
+          "expr": "quant_account_risk_state{env=\"$env\", metric=\"cash_ratio\"}",
+          "legendFormat": "现金比例",
+          "refId": "A"
+        }
+      ],
+      "title": "💵 现金比例",
+      "type": "gauge"
+    },
+    {
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "decimals": 2,
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 0.1
+              },
+              {
+                "color": "orange",
+                "value": 0.15
+              },
+              {
+                "color": "red",
+                "value": 0.25
+              }
+            ]
+          },
+          "unit": "percentunit"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 12,
+        "x": 0,
+        "y": 5
+      },
+      "id": 34,
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "center",
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "value_and_name"
+      },
+      "pluginVersion": "11.2.0",
+      "targets": [
+        {
+          "expr": "quant_account_risk_state{env=\"$env\", metric=\"max_single_concentration\"}",
+          "legendFormat": "最大单股占比",
+          "refId": "A"
+        }
+      ],
+      "title": "📊 最大单股占比",
+      "type": "stat"
+    },
+    {
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto",
+            "inspect": false
+          },
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Value"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "占用比例"
+              },
+              {
+                "id": "unit",
+                "value": "percentunit"
+              },
+              {
+                "id": "decimals",
+                "value": 2
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Value (B)"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "敞口金额"
+              },
+              {
+                "id": "unit",
+                "value": "currencyUSD"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              }
+            ]
+          }
+        ]
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 9
+      },
+      "id": 35,
+      "options": {
+        "cellHeight": "sm",
+        "footer": {
+          "show": false,
+          "reducer": [
+            "sum"
+          ],
+          "fields": ""
+        },
+        "showHeader": true
+      },
+      "pluginVersion": "11.2.0",
+      "targets": [
+        {
+          "expr": "topk(5, quant_position_exposure_ratio{env=\"$env\"})",
+          "format": "table",
+          "instant": true,
+          "legendFormat": "{{strategy}}/{{symbol}}",
+          "refId": "A"
+        },
+        {
+          "expr": "quant_position_exposure_notional{env=\"$env\"} and on(env, strategy, symbol) topk(5, quant_position_exposure_ratio{env=\"$env\"})",
+          "format": "table",
+          "instant": true,
+          "legendFormat": "{{strategy}}/{{symbol}} 敞口",
+          "refId": "B"
+        }
+      ],
+      "title": "🏆 Top5 仓位集中度",
+      "transformations": [
+        {
+          "id": "joinByField",
+          "options": {
+            "fields": {
+              "env": true,
+              "strategy": true,
+              "symbol": true
+            },
+            "mode": "outer"
+          }
+        },
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true,
+              "refId": true,
+              "__name__": true
+            },
+            "indexByName": {
+              "env": 0,
+              "strategy": 1,
+              "symbol": 2
+            },
+            "renameByName": {
+              "env": "环境",
+              "strategy": "策略",
+              "symbol": "标的",
+              "Value": "占用比例",
+              "Value (B)": "敞口金额"
+            }
+          }
+        },
+        {
+          "id": "sortBy",
+          "options": {
+            "fields": [
+              "占用比例"
+            ],
+            "order": "desc"
+          }
+        }
+      ],
+      "type": "table"
+    },
+    {
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "decimals": 2,
+          "mappings": [],
+          "max": 0.1,
+          "min": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 0.02
+              },
+              {
+                "color": "red",
+                "value": 0.05
+              }
+            ]
+          },
+          "unit": "percentunit"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 12,
+        "w": 12,
+        "x": 12,
+        "y": 5
+      },
+      "id": 36,
+      "options": {
+        "minVizHeight": 75,
+        "minVizWidth": 75,
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "showThresholdLabels": false,
+        "showThresholdMarkers": true,
+        "text": {},
+        "textMode": "auto"
+      },
+      "pluginVersion": "11.2.0",
+      "targets": [
+        {
+          "expr": "sum(rate(quant_order_reject_total{env=\"$env\"}[10m])) / clamp_min(sum(rate(quant_order_submission_total{env=\"$env\"}[10m])), 1e-6)",
+          "legendFormat": "拒单率",
+          "refId": "A"
+        }
+      ],
+      "title": "🎯 执行拒单率 (10m)",
+      "type": "gauge"
+    },
+    {
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "fillOpacity": 20,
+            "gradientMode": "opacity",
+            "lineInterpolation": "linear",
+            "lineWidth": 2,
+            "stacking": {
+              "group": "A",
+              "mode": "normal"
+            }
+          },
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 10,
+        "w": 12,
+        "x": 0,
+        "y": 17
+      },
+      "id": 37,
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "expr": "sum by (block_reason) (rate(quant_risk_blocks_total{env=\"$env\"}[5m]))",
+          "legendFormat": "{{block_reason}}",
+          "refId": "A"
+        }
+      ],
+      "title": "🛡️ 风控拦截频率 (5m)",
+      "type": "timeseries"
+    },
+    {
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "decimals": 0,
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 10
+              },
+              {
+                "color": "red",
+                "value": 30
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 12,
+        "x": 12,
+        "y": 17
+      },
+      "id": 38,
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "value_and_name"
+      },
+      "pluginVersion": "11.2.0",
+      "targets": [
+        {
+          "expr": "sum(increase(quant_risk_blocks_total{env=\"$env\"}[1d]))",
+          "legendFormat": "今日累计拦截",
+          "refId": "A"
+        }
+      ],
+      "title": "🛡️ 今日累计拦截",
+      "type": "stat"
+    },
+    {
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "bars",
+            "fillOpacity": 80,
+            "barAlignment": 0,
+            "lineWidth": 0
+          },
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 6,
+        "w": 12,
+        "x": 12,
+        "y": 21
+      },
+      "id": 39,
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "placement": "bottom"
+        },
+        "orientation": "vertical",
+        "xField": "block_reason",
+        "yField": "Value"
+      },
+      "targets": [
+        {
+          "expr": "sum by (block_reason) (increase(quant_risk_blocks_total{env=\"$env\"}[30m]))",
+          "format": "table",
+          "instant": true,
+          "legendFormat": "{{block_reason}}",
+          "refId": "A"
+        }
+      ],
+      "title": "🧱 近30分钟拦截分布",
+      "type": "barchart"
+    },
+    {
+      "fieldConfig": {
+        "defaults": {
+          "color": {
             "mode": "palette-classic"
           },
           "decimals": 2,
@@ -42,10 +749,10 @@
         "overrides": []
       },
       "gridPos": {
-        "h": 9,
-        "w": 11,
+        "h": 8,
+        "w": 12,
         "x": 0,
-        "y": 0
+        "y": 27
       },
       "id": 1,
       "options": {
@@ -115,10 +822,10 @@
         "overrides": []
       },
       "gridPos": {
-        "h": 9,
-        "w": 13,
-        "x": 11,
-        "y": 0
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 27
       },
       "id": 2,
       "options": {
@@ -208,7 +915,7 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 9
+        "y": 35
       },
       "id": 3,
       "options": {
@@ -273,7 +980,7 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 9
+        "y": 35
       },
       "id": 4,
       "options": {
@@ -338,7 +1045,7 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 9
+        "y": 35
       },
       "id": 5,
       "options": {
@@ -426,7 +1133,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 17
+        "y": 43
       },
       "id": 6,
       "options": {
@@ -513,7 +1220,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 17
+        "y": 43
       },
       "id": 7,
       "options": {
@@ -579,7 +1286,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 25
+        "y": 51
       },
       "id": 8,
       "options": {
@@ -816,7 +1523,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 25
+        "y": 51
       },
       "id": 15,
       "options": {
@@ -917,7 +1624,7 @@
               "id": "byName",
               "options": "⏰ 事件时间"
             },
-             "properties": [
+            "properties": [
               {
                 "id": "custom.width",
                 "value": 150
@@ -925,11 +1632,11 @@
               {
                 "id": "custom.align",
                 "value": "center"
-               },
-               {
-                 "id": "unit",
-                 "value": "dateTimeAsIso"
-               }
+              },
+              {
+                "id": "unit",
+                "value": "dateTimeAsIso"
+              }
             ]
           },
           {
@@ -1066,7 +1773,7 @@
         "h": 8,
         "w": 24,
         "x": 0,
-        "y": 33
+        "y": 59
       },
       "id": 16,
       "options": {
@@ -1177,11 +1884,11 @@
               {
                 "id": "custom.align",
                 "value": "center"
-               },
-               {
-                 "id": "unit",
-                 "value": "dateTimeAsIso"
-               }
+              },
+              {
+                "id": "unit",
+                "value": "dateTimeAsIso"
+              }
             ]
           },
           {
@@ -1318,7 +2025,7 @@
         "h": 8,
         "w": 24,
         "x": 0,
-        "y": 41
+        "y": 67
       },
       "id": 17,
       "options": {

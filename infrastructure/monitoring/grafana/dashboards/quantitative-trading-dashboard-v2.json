@@ -42,8 +42,8 @@
         "overrides": []
       },
       "gridPos": {
-        "h": 6,
-        "w": 12,
+        "h": 11,
+        "w": 8,
         "x": 0,
         "y": 0
       },
@@ -62,11 +62,11 @@
           "values": false
         },
         "showPercentChange": false,
-        "textMode": "value_and_name",
         "text": {
           "titleSize": 18,
           "valueSize": 32
         },
+        "textMode": "value_and_name",
         "wideLayout": true
       },
       "pluginVersion": "11.2.0",
@@ -121,9 +121,9 @@
         "overrides": []
       },
       "gridPos": {
-        "h": 6,
-        "w": 12,
-        "x": 12,
+        "h": 11,
+        "w": 8,
+        "x": 8,
         "y": 0
       },
       "id": 2,
@@ -141,11 +141,11 @@
           "values": false
         },
         "showPercentChange": false,
-        "textMode": "value_and_name",
         "text": {
           "titleSize": 18,
           "valueSize": 32
         },
+        "textMode": "value_and_name",
         "wideLayout": true
       },
       "pluginVersion": "11.2.0",
@@ -212,10 +212,10 @@
         "overrides": []
       },
       "gridPos": {
-        "h": 5,
-        "w": 12,
-        "x": 0,
-        "y": 6
+        "h": 11,
+        "w": 3,
+        "x": 16,
+        "y": 0
       },
       "id": 22,
       "options": {
@@ -232,11 +232,11 @@
           "values": false
         },
         "showPercentChange": false,
-        "textMode": "value_and_name",
         "text": {
           "titleSize": 16,
           "valueSize": 30
         },
+        "textMode": "value_and_name",
         "wideLayout": false
       },
       "pluginVersion": "11.2.0",
@@ -300,9 +300,9 @@
       },
       "gridPos": {
         "h": 5,
-        "w": 12,
-        "x": 12,
-        "y": 6
+        "w": 5,
+        "x": 19,
+        "y": 0
       },
       "id": 23,
       "options": {
@@ -375,7 +375,7 @@
             "properties": [
               {
                 "id": "custom.width",
-                "value": 220
+                "value": 171
               },
               {
                 "id": "custom.align",
@@ -403,9 +403,9 @@
       },
       "gridPos": {
         "h": 6,
-        "w": 24,
-        "x": 0,
-        "y": 11
+        "w": 5,
+        "x": 19,
+        "y": 5
       },
       "id": 24,
       "options": {
@@ -418,7 +418,8 @@
           ],
           "show": false
         },
-        "showHeader": true
+        "showHeader": true,
+        "sortBy": []
       },
       "pluginVersion": "11.2.0",
       "targets": [
@@ -448,12 +449,12 @@
               "job": true
             },
             "indexByName": {
-              "block_reason": 0,
-              "Value": 1
+              "Value": 1,
+              "block_reason": 0
             },
             "renameByName": {
-              "block_reason": "📛 拦截原因",
-              "Value": "🚫 次数"
+              "Value": "🚫 次数",
+              "block_reason": "📛 拦截原因"
             }
           }
         }
@@ -461,17 +462,20 @@
       "type": "table"
     },
     {
+      "description": "总盈亏与策略分布盈亏，全部折算为 K 元；红线为实时回撤金额。",
       "fieldConfig": {
         "defaults": {
           "color": {
             "mode": "palette-classic"
           },
           "custom": {
+            "axisBorderShow": false,
             "axisCenteredZero": false,
             "axisColorMode": "text",
             "axisLabel": "",
             "axisPlacement": "auto",
             "barAlignment": 0,
+            "barWidthFactor": 0.6,
             "drawStyle": "line",
             "fillOpacity": 12,
             "gradientMode": "none",
@@ -480,6 +484,7 @@
               "tooltip": false,
               "viz": false
             },
+            "insertNulls": false,
             "lineInterpolation": "linear",
             "lineWidth": 2,
             "pointSize": 4,
@@ -519,8 +524,8 @@
               {
                 "id": "color",
                 "value": {
-                  "mode": "fixed",
-                  "fixedColor": "#f2c94c"
+                  "fixedColor": "#f2c94c",
+                  "mode": "fixed"
                 }
               },
               {
@@ -538,8 +543,8 @@
               {
                 "id": "color",
                 "value": {
-                  "mode": "fixed",
-                  "fixedColor": "#eb5757"
+                  "fixedColor": "#eb5757",
+                  "mode": "fixed"
                 }
               },
               {
@@ -556,9 +561,9 @@
       },
       "gridPos": {
         "h": 8,
-        "w": 24,
+        "w": 12,
         "x": 0,
-        "y": 17
+        "y": 11
       },
       "id": 6,
       "options": {
@@ -594,8 +599,7 @@
         }
       ],
       "title": "📈 实时盈亏趋势",
-      "type": "timeseries",
-      "description": "总盈亏与策略分布盈亏，全部折算为 K 元；红线为实时回撤金额。"
+      "type": "timeseries"
     },
     {
       "fieldConfig": {
@@ -653,8 +657,8 @@
       "gridPos": {
         "h": 8,
         "w": 12,
-        "x": 0,
-        "y": 25
+        "x": 12,
+        "y": 11
       },
       "id": 7,
       "options": {
@@ -846,7 +850,7 @@
         "h": 9,
         "w": 12,
         "x": 0,
-        "y": 33
+        "y": 19
       },
       "id": 15,
       "options": {
@@ -1096,7 +1100,7 @@
         "h": 9,
         "w": 12,
         "x": 12,
-        "y": 33
+        "y": 19
       },
       "id": 16,
       "options": {
@@ -1139,8 +1143,8 @@
               "job": true
             },
             "indexByName": {
-              "client_oid": 6,
               "Value": 0,
+              "client_oid": 6,
               "order_type": 4,
               "price": 6,
               "quantity": 5,
@@ -1150,8 +1154,8 @@
               "trace_id": 7
             },
             "renameByName": {
-              "client_oid": "🆔 订单号",
               "Value": "⏰ 事件时间",
+              "client_oid": "🆔 订单号",
               "order_type": "🏷️ 类型",
               "price": "💰 价格",
               "quantity": "📦 股数",
@@ -1348,7 +1352,7 @@
         "h": 9,
         "w": 24,
         "x": 0,
-        "y": 42
+        "y": 28
       },
       "id": 17,
       "options": {
@@ -1391,8 +1395,8 @@
               "job": true
             },
             "indexByName": {
-              "client_oid": 6,
               "Value": 0,
+              "client_oid": 6,
               "order_type": 4,
               "price": 6,
               "quantity": 5,
@@ -1402,8 +1406,8 @@
               "trace_id": 7
             },
             "renameByName": {
-              "client_oid": "🆔 订单号",
               "Value": "⏰ 事件时间",
+              "client_oid": "🆔 订单号",
               "order_type": "🏷️ 类型",
               "price": "💰 价格",
               "quantity": "📦 股数",
@@ -1449,7 +1453,7 @@
       {
         "allValue": ".*",
         "current": {
-          "selected": true,
+          "selected": false,
           "text": [
             "All"
           ],
@@ -1477,7 +1481,7 @@
     ]
   },
   "time": {
-    "from": "now-1h",
+    "from": "now-30m",
     "to": "now"
   },
   "timepicker": {},

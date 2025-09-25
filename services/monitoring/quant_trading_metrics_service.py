@@ -17,7 +17,7 @@ import time
 import aiohttp
 from datetime import datetime, timedelta, timezone
 import pytz
-from collections import defaultdict, deque
+from collections import Counter, defaultdict, deque
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Set, Tuple
 
@@ -138,6 +138,17 @@ class QuantTradingMetricsService:
         self.fill_buffer = deque(maxlen=1000)
         self.performance_buffer = deque(maxlen=100)
 
+        window_minutes = int(
+            os.getenv("TRADING_METRICS_CONVERSION_WINDOW_MINUTES", "60")
+        )
+        self.conversion_window = timedelta(minutes=max(window_minutes, 1))
+        self._current_window_label = self._format_window_label(self.conversion_window)
+        self._recent_new_orders: deque[tuple[str, datetime]] = deque()
+        self._recent_new_order_ids: Dict[str, datetime] = {}
+        self.risk_buffer: deque[Dict[str, Any]] = deque(maxlen=2000)
+        self._recent_risk_events: Dict[str, datetime] = {}
+        self._risk_distribution_reasons: Dict[str, Set[str]] = defaultdict(set)
+
         # 服务健康检查
         self.service_health = {}
         self.services = {
@@ -151,6 +162,44 @@ class QuantTradingMetricsService:
         self.consumers: Dict[str, AIOKafkaConsumer] = {}
         self._background_tasks: List[asyncio.Task] = []
         self._peak_equity: float = 0.0
+
+    @staticmethod
+    def _format_window_label(window: timedelta) -> str:
+        """将时间窗口格式化为 Prometheus 标签友好的字符串。"""
+
+        total_seconds = max(int(window.total_seconds()), 1)
+        if total_seconds % 3600 == 0:
+            hours = total_seconds // 3600
+            return f"{hours}h"
+        if total_seconds % 60 == 0:
+            minutes = total_seconds // 60
+            return f"{minutes}m"
+        return f"{total_seconds}s"
+
+    @staticmethod
+    def _as_naive_datetime(value: Any) -> datetime:
+        """Normalize various timestamp representations to naive datetime."""
+
+        try:
+            if isinstance(value, datetime):
+                dt = value
+            elif isinstance(value, (int, float)):
+                dt = datetime.fromtimestamp(value, tz=timezone.utc)
+            elif isinstance(value, str) and value:
+                text = value.strip()
+                if text.endswith('Z'):
+                    text = text[:-1] + '+00:00'
+                dt = datetime.fromisoformat(text)
+            else:
+                dt = datetime.now(timezone.utc)
+        except Exception:
+            dt = datetime.now(timezone.utc)
+
+        if dt.tzinfo is not None:
+            dt = dt.astimezone(timezone.utc).replace(tzinfo=None)
+        else:
+            dt = dt.replace(tzinfo=None)
+        return dt
 
     @staticmethod
     def _format_event_time_label(value: Any) -> str:
@@ -175,6 +224,29 @@ class QuantTradingMetricsService:
             dt = dt.replace(tzinfo=timezone.utc)
         dt_cn = dt.astimezone(pytz.timezone("Asia/Shanghai"))
         return dt_cn.strftime("%Y-%m-%d %H:%M:%S")
+
+    def _record_risk_event(
+        self,
+        *,
+        reason: str,
+        event_time: datetime,
+        client_oid: Optional[str],
+        event_id: Optional[str] = None,
+    ) -> None:
+        """Record a risk interception event with deduplication."""
+
+        key = event_id or f"{client_oid or 'unknown'}|{reason}"
+        last_seen = self._recent_risk_events.get(key)
+        if last_seen is None or event_time >= last_seen:
+            self._recent_risk_events[key] = event_time
+            self.risk_buffer.append(
+                {
+                    'timestamp': event_time,
+                    'reason': reason,
+                    'client_oid': client_oid,
+                    'event_id': key,
+                }
+            )
         
     def _setup_prometheus_metrics(self):
         """设置Prometheus指标"""
@@ -326,6 +398,30 @@ class QuantTradingMetricsService:
             'quant_conversion_rates',
             'Various conversion rates in the trading pipeline',
             ['env', 'conversion_type']  # signal_to_order, order_to_fill, etc.
+        )
+
+        self.windowed_counts = Gauge(
+            'quant_windowed_counts',
+            'Windowed distinct counts for trading funnel metrics',
+            ['env', 'metric', 'window']
+        )
+
+        self.windowed_rates = Gauge(
+            'quant_windowed_rates_percent',
+            'Windowed conversion rates (percent)',
+            ['env', 'metric', 'window']
+        )
+
+        self.windowed_notional = Gauge(
+            'quant_windowed_notional',
+            'Windowed notional aggregates',
+            ['env', 'metric', 'window']
+        )
+
+        self.risk_block_distribution_window = Gauge(
+            'quant_risk_block_distribution_window',
+            'Risk block reasons within the active monitoring window',
+            ['env', 'reason', 'window']
         )
         
         # === 实时性能指标 ===
@@ -536,6 +632,7 @@ class QuantTradingMetricsService:
                         'symbol': symbol,
                         'strategy': strategy,
                         'trace_id': signal_data.get('trace_id', 'unknown'),
+                        'signal_id': payload.get('signal_id') or signal_data.get('signal_id'),
                         'timestamp': signal_time,
                         'score': score,
                         'strength': strength,
@@ -626,22 +723,13 @@ class QuantTradingMetricsService:
                     ).inc()
                     self._order_counter_totals[order_labels] += 1
 
-                    # 设置订单创建时间（epoch秒）
-                    try:
-                        event_epoch = (
-                            order_data.get('event_time') or payload.get('create_time')
-                        )
-                        if isinstance(event_epoch, str):
-                            event_epoch_dt = datetime.fromisoformat(event_epoch.replace('Z', '+00:00'))
-                            event_epoch = int(event_epoch_dt.timestamp())
-                        elif isinstance(event_epoch, datetime):
-                            event_epoch = int(event_epoch.timestamp())
-                        elif not isinstance(event_epoch, (int, float)):
-                            event_epoch = int(datetime.now(timezone.utc).timestamp())
-                    except Exception:
-                        event_epoch = int(datetime.now(timezone.utc).timestamp())
+                    event_dt = self._as_naive_datetime(
+                        order_data.get('event_time')
+                        or payload.get('update_time')
+                        or payload.get('create_time')
+                    )
 
-                    event_ms = int(float(event_epoch) * 1000)
+                    event_ms = int(event_dt.replace(tzinfo=timezone.utc).timestamp() * 1000)
 
                     self.orders_event_time.labels(
                         env=self.env,
@@ -656,42 +744,72 @@ class QuantTradingMetricsService:
                     ).set(event_ms)
                     
                     # 新订单处理
-                    if status in ['pending', 'new', None]:
-                        # 计算执行延迟
-                        if trace_id and trace_id != 'unknown':
-                            self._calculate_execution_latency(trace_id, symbol, strategy)
-                        
-                        # 更新策略统计
-                        self.strategy_metrics[strategy].orders_placed += 1
-                        
-                        # 缓存订单 - 使用订单的实际创建时间
-                        order_create_time = payload.get('create_time')
-                        if order_create_time:
-                            try:
-                                if isinstance(order_create_time, str):
-                                    order_time = datetime.fromisoformat(order_create_time.replace('Z', '+00:00')).replace(tzinfo=None)
-                                else:
-                                    order_time = datetime.fromtimestamp(order_create_time)
-                            except Exception:
-                                order_time = datetime.now()  # 解析失败时使用当前时间
-                        else:
-                            order_time = datetime.now()  # 没有时间戳时使用当前时间
-                            
+                    status_lower = (status or 'unknown').lower().replace('-', '_')
+
+                    if 'cancel' in status_lower:
                         order_record = {
                             'symbol': symbol,
                             'side': side,
                             'strategy': strategy,
                             'client_oid': payload.get('client_oid'),
-                            'timestamp': order_time,
-                            'quantity': payload.get('quantity', 0)
+                            'timestamp': event_dt,
+                            'quantity': payload.get('quantity', 0),
+                            'event_type': 'cancel',
                         }
                         self.order_buffer.append(order_record)
-                        
+
+                    elif 'replace' in status_lower or 'modify' in status_lower:
+                        order_record = {
+                            'symbol': symbol,
+                            'side': side,
+                            'strategy': strategy,
+                            'client_oid': payload.get('client_oid'),
+                            'timestamp': event_dt,
+                            'quantity': payload.get('quantity', 0),
+                            'event_type': 'replace',
+                        }
+                        self.order_buffer.append(order_record)
+
+                    elif (
+                        'cancel' not in status_lower
+                        and 'replace' not in status_lower
+                        and 'reject' not in status_lower
+                        and (
+                            status_lower in {'pending', 'new', 'accepted', 'submitted', 'working', 'live'}
+                            or status_lower.startswith('pending')
+                            or status_lower == 'unknown'
+                        )
+                    ):
+                        # 计算执行延迟
+                        if trace_id and trace_id != 'unknown':
+                            self._calculate_execution_latency(trace_id, symbol, strategy)
+
+                        # 更新策略统计
+                        client_oid_value = payload.get('client_oid')
+                        if client_oid_value:
+                            first_seen = self._recent_new_order_ids.get(client_oid_value)
+                            if first_seen is None or event_dt < first_seen:
+                                self._recent_new_order_ids[client_oid_value] = event_dt
+                            if first_seen is None:
+                                self.strategy_metrics[strategy].orders_placed += 1
+                                self._recent_new_orders.append((client_oid_value, event_dt))
+
+                        order_record = {
+                            'symbol': symbol,
+                            'side': side,
+                            'strategy': strategy,
+                            'client_oid': client_oid_value,
+                            'timestamp': event_dt,
+                            'quantity': payload.get('quantity', 0),
+                            'event_type': 'new',
+                        }
+                        self.order_buffer.append(order_record)
+
                         # 更新符号活动
                         self.symbol_activity[symbol]['orders'] += 1
-                    
+
                     # 风控拦截处理
-                    elif status == 'rejected':
+                    if 'reject' in status_lower:
                         raw_reason = payload.get('reject_reason', 'unknown')
                         reason = self._label_value(raw_reason, default='unknown')
                         symbol_label = self._label_value(symbol)
@@ -705,6 +823,14 @@ class QuantTradingMetricsService:
                         self._risk_counter_totals[(self.env, symbol_label, strategy_label, reason)] += 1
 
                         self.strategy_metrics[strategy].risk_blocks += 1
+
+                        self._record_risk_event(
+                            reason=reason,
+                            event_time=event_dt,
+                            client_oid=payload.get('client_oid'),
+                            event_id=payload.get('risk_event_id')
+                            or payload.get('event_id'),
+                        )
 
                         logger.info("订单被风控拦截",
                                   symbol=symbol,
@@ -765,6 +891,19 @@ class QuantTradingMetricsService:
                     labels = (self.env, symbol_label, strategy_label, block_reason)
                     self._risk_counter_totals[labels] += 1
                     self.strategy_metrics[strategy].risk_blocks += 1
+
+                    event_dt = self._as_naive_datetime(
+                        risk_data.get('event_time')
+                        or payload.get('event_time')
+                        or payload.get('timestamp')
+                    )
+                    self._record_risk_event(
+                        reason=block_reason,
+                        event_time=event_dt,
+                        client_oid=payload.get('client_oid'),
+                        event_id=payload.get('risk_event_id')
+                        or payload.get('event_id'),
+                    )
 
                     logger.debug(
                         "记录风控拦截事件",
@@ -842,21 +981,13 @@ class QuantTradingMetricsService:
                     self._fill_counter_totals[fill_labels] += 1
 
                     # 设置成交时间（epoch秒）
-                    try:
-                        event_epoch = (
-                            fill_data.get('event_time') or payload.get('fill_time')
-                        )
-                        if isinstance(event_epoch, str):
-                            event_epoch_dt = datetime.fromisoformat(event_epoch.replace('Z', '+00:00'))
-                            event_epoch = int(event_epoch_dt.timestamp())
-                        elif isinstance(event_epoch, datetime):
-                            event_epoch = int(event_epoch.timestamp())
-                        elif not isinstance(event_epoch, (int, float)):
-                            event_epoch = int(datetime.now(timezone.utc).timestamp())
-                    except Exception:
-                        event_epoch = int(datetime.now(timezone.utc).timestamp())
+                    event_dt = self._as_naive_datetime(
+                        fill_data.get('event_time')
+                        or payload.get('fill_time')
+                        or order_data.get('event_time')
+                    )
 
-                    event_ms = int(float(event_epoch) * 1000)
+                    event_ms = int(event_dt.replace(tzinfo=timezone.utc).timestamp() * 1000)
 
                     self.fills_event_time.labels(
                         env=self.env,
@@ -872,30 +1003,26 @@ class QuantTradingMetricsService:
                     
                     # 更新策略统计
                     self.strategy_metrics[strategy].fills_received += 1
-                    
+
                     # 更新符号活动
                     self.symbol_activity[symbol]['fills'] += 1
-                    
+
                     # 缓存成交记录 - 使用成交的实际时间
-                    fill_time = payload.get('fill_time')
-                    if fill_time:
-                        try:
-                            if isinstance(fill_time, str):
-                                fill_timestamp = datetime.fromisoformat(fill_time.replace('Z', '+00:00')).replace(tzinfo=None)
-                            else:
-                                fill_timestamp = datetime.fromtimestamp(fill_time)
-                        except Exception:
-                            fill_timestamp = datetime.now()  # 解析失败时使用当前时间
-                    else:
-                        fill_timestamp = datetime.now()  # 没有时间戳时使用当前时间
-                        
+                    fill_timestamp = event_dt
+                    client_oid_value = payload.get('client_oid')
+                    notional = payload.get('notional')
+                    if not isinstance(notional, (int, float)):
+                        notional = float(fill_price or 0.0) * float(fill_quantity or 0.0)
+
                     fill_record = {
                         'symbol': symbol,
                         'side': side,
                         'strategy': strategy,
                         'timestamp': fill_timestamp,
                         'price': fill_price,
-                        'quantity': fill_quantity
+                        'quantity': fill_quantity,
+                        'client_oid': client_oid_value,
+                        'notional': float(notional or 0.0),
                     }
                     self.fill_buffer.append(fill_record)
                     
@@ -1309,6 +1436,9 @@ class QuantTradingMetricsService:
 
         equity = float(total_equity or 0.0)
         cash = float(cash_balance or 0.0)
+        position_value = max(equity - cash, 0.0)
+
+        self.account_state.labels(env=self.env, metric="position_value").set(position_value)
 
         if equity > self._peak_equity:
             self._peak_equity = equity
@@ -1398,8 +1528,171 @@ class QuantTradingMetricsService:
         """更新衍生指标"""
         while True:
             await asyncio.sleep(60)  # 每分钟更新一次
-            
+
             try:
+                now = datetime.now()
+                window_label = self._format_window_label(self.conversion_window)
+                if window_label != self._current_window_label:
+                    self.windowed_counts.clear()
+                    self.windowed_rates.clear()
+                    self.windowed_notional.clear()
+                    self.risk_block_distribution_window.clear()
+                    self._risk_distribution_reasons.clear()
+                    self._current_window_label = window_label
+
+                window_start = now - self.conversion_window
+
+                # 清理过期的新单缓存和风控缓存
+                while self._recent_new_orders and self._recent_new_orders[0][1] < window_start:
+                    oid, seen_time = self._recent_new_orders.popleft()
+                    stored_time = self._recent_new_order_ids.get(oid)
+                    if stored_time is not None and stored_time <= window_start:
+                        self._recent_new_order_ids.pop(oid, None)
+
+                stale_risk_keys = [
+                    key for key, ts in self._recent_risk_events.items() if ts < window_start
+                ]
+                for key in stale_risk_keys:
+                    self._recent_risk_events.pop(key, None)
+
+                def _prune_buffer(buffer: deque) -> None:
+                    while buffer and buffer[0].get('timestamp') and buffer[0]['timestamp'] < window_start:
+                        buffer.popleft()
+
+                _prune_buffer(self.signal_buffer)
+                _prune_buffer(self.order_buffer)
+                _prune_buffer(self.fill_buffer)
+                _prune_buffer(self.risk_buffer)
+
+                # 信号去重统计
+                distinct_signal_ids: Set[str] = set()
+                for signal in self.signal_buffer:
+                    timestamp = signal.get('timestamp')
+                    if not timestamp or timestamp < window_start:
+                        continue
+                    signal_id = signal.get('signal_id') or signal.get('trace_id')
+                    if signal_id:
+                        distinct_signal_ids.add(str(signal_id))
+                    else:
+                        distinct_signal_ids.add(
+                            f"{signal.get('strategy', 'unknown')}|{signal.get('symbol', 'unknown')}|{timestamp.timestamp()}"
+                        )
+
+                # 订单统计（新单/撤单/改单）
+                distinct_new_orders: Set[str] = set()
+                cancel_events = 0
+                replace_events = 0
+                for order in self.order_buffer:
+                    timestamp = order.get('timestamp')
+                    if not timestamp or timestamp < window_start:
+                        continue
+                    event_type = order.get('event_type', 'new')
+                    client_oid = order.get('client_oid')
+                    if event_type == 'new' and client_oid:
+                        distinct_new_orders.add(str(client_oid))
+                    elif event_type == 'cancel':
+                        cancel_events += 1
+                    elif event_type == 'replace':
+                        replace_events += 1
+
+                # 成交统计
+                fills_total = 0
+                fill_notional_sum = 0.0
+                filled_orders: Set[str] = set()
+                for fill in self.fill_buffer:
+                    timestamp = fill.get('timestamp')
+                    if not timestamp or timestamp < window_start:
+                        continue
+                    fills_total += 1
+                    fill_notional_sum += float(fill.get('notional', 0.0))
+                    client_oid = fill.get('client_oid')
+                    if client_oid:
+                        filled_orders.add(str(client_oid))
+
+                # 风控拦截统计
+                risk_counts: Counter[str] = Counter()
+                total_risk_blocks = 0
+                for risk_event in self.risk_buffer:
+                    timestamp = risk_event.get('timestamp')
+                    if not timestamp or timestamp < window_start:
+                        continue
+                    reason = risk_event.get('reason', 'unknown') or 'unknown'
+                    risk_counts[reason] += 1
+                    total_risk_blocks += 1
+
+                signals_total = len(distinct_signal_ids)
+                orders_new_total = len(distinct_new_orders)
+                filled_orders_total = len(filled_orders)
+
+                signal_to_order_rate = (
+                    (orders_new_total / signals_total) * 100.0 if signals_total > 0 else 0.0
+                )
+                order_to_fill_rate = (
+                    (filled_orders_total / orders_new_total) * 100.0 if orders_new_total > 0 else 0.0
+                )
+                reject_rate = (
+                    (total_risk_blocks / orders_new_total) * 100.0 if orders_new_total > 0 else 0.0
+                )
+
+                # 更新窗口指标
+                self.windowed_counts.labels(env=self.env, metric='signals_total', window=window_label).set(signals_total)
+                self.windowed_counts.labels(env=self.env, metric='orders_new_total', window=window_label).set(orders_new_total)
+                self.windowed_counts.labels(env=self.env, metric='orders_cancel_total', window=window_label).set(cancel_events)
+                self.windowed_counts.labels(env=self.env, metric='orders_replace_total', window=window_label).set(replace_events)
+                self.windowed_counts.labels(env=self.env, metric='fills_total', window=window_label).set(fills_total)
+                self.windowed_counts.labels(env=self.env, metric='filled_orders_total', window=window_label).set(filled_orders_total)
+                self.windowed_counts.labels(env=self.env, metric='risk_blocks_total', window=window_label).set(total_risk_blocks)
+
+                self.windowed_notional.labels(
+                    env=self.env,
+                    metric='fill_notional_sum',
+                    window=window_label
+                ).set(fill_notional_sum)
+
+                self.windowed_rates.labels(
+                    env=self.env,
+                    metric='signal_to_order_rate',
+                    window=window_label
+                ).set(signal_to_order_rate)
+                self.windowed_rates.labels(
+                    env=self.env,
+                    metric='order_to_fill_rate',
+                    window=window_label
+                ).set(order_to_fill_rate)
+                self.windowed_rates.labels(
+                    env=self.env,
+                    metric='reject_rate',
+                    window=window_label
+                ).set(reject_rate)
+
+                top_n = 5
+                recorded_reasons: Set[str] = set()
+                window_reasons = self._risk_distribution_reasons[window_label]
+                for reason, count in risk_counts.most_common(top_n):
+                    self.risk_block_distribution_window.labels(
+                        env=self.env,
+                        reason=reason,
+                        window=window_label
+                    ).set(float(count))
+                    recorded_reasons.add(reason)
+
+                others = max(total_risk_blocks - sum(risk_counts[reason] for reason in recorded_reasons), 0)
+                self.risk_block_distribution_window.labels(
+                    env=self.env,
+                    reason='others',
+                    window=window_label
+                ).set(float(others))
+
+                stale_reasons = window_reasons - recorded_reasons - {'others'}
+                for reason in stale_reasons:
+                    self.risk_block_distribution_window.labels(
+                        env=self.env,
+                        reason=reason,
+                        window=window_label
+                    ).set(0.0)
+
+                self._risk_distribution_reasons[window_label] = recorded_reasons | {'others'}
+
                 # 更新转换率
                 for strategy, stats in self.strategy_metrics.items():
                     if stats.signals_generated > 0:

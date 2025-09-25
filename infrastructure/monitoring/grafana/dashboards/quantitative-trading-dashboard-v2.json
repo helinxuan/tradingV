@@ -26,6 +26,67 @@
           "color": {
             "mode": "palette-classic"
           },
+          "decimals": 0,
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 5,
+        "w": 6,
+        "x": 0,
+        "y": 28
+      },
+      "id": 42,
+      "options": {
+        "colorMode": "value",
+        "graphMode": "area",
+        "justifyMode": "auto",
+        "orientation": "horizontal",
+        "percentChangeColorMode": "standard",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "showPercentChange": false,
+        "textMode": "value_and_name",
+        "wideLayout": false
+      },
+      "pluginVersion": "11.2.0",
+      "targets": [
+        {
+          "expr": "quant_windowed_counts{env=\"$env\", metric=\"orders_cancel_total\"}",
+          "legendFormat": "撤单次数 ({{window}})",
+          "refId": "A"
+        },
+        {
+          "expr": "quant_windowed_counts{env=\"$env\", metric=\"orders_replace_total\"}",
+          "legendFormat": "改价次数 ({{window}})",
+          "refId": "B"
+        }
+      ],
+      "title": "🔧 订单维护",
+      "type": "stat"
+    },
+    {
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
           "decimals": 2,
           "mappings": [],
           "thresholds": {
@@ -90,9 +151,9 @@
           "refId": "C"
         },
         {
-          "expr": "sum(quant_position_sizes{env=\"$env\"})",
+          "expr": "quant_account_state{env=\"$env\", metric=\"position_value\"}",
           "interval": "5s",
-          "legendFormat": "📊 持仓数量",
+          "legendFormat": "📊 持仓市值",
           "refId": "D"
         }
       ],
@@ -116,7 +177,7 @@
               }
             ]
           },
-          "unit": "short"
+          "unit": "currencyCNY"
         },
         "overrides": []
       },
@@ -151,27 +212,27 @@
       "pluginVersion": "11.2.0",
       "targets": [
         {
-          "expr": "sum(quant_signals_total{env=\"$env\"})",
+          "expr": "quant_windowed_counts{env=\"$env\", metric=\"signals_total\"}",
           "interval": "5s",
-          "legendFormat": "🚨 信号总数",
+          "legendFormat": "🚨 信号总数 ({{window}})",
           "refId": "A"
         },
         {
-          "expr": "sum(quant_orders_total{env=\"$env\"})",
+          "expr": "quant_windowed_counts{env=\"$env\", metric=\"orders_new_total\"}",
           "interval": "5s",
-          "legendFormat": "📋 订单总数",
+          "legendFormat": "📋 新单总数 ({{window}})",
           "refId": "B"
         },
         {
-          "expr": "sum(quant_fills_total{env=\"$env\"})",
+          "expr": "quant_windowed_counts{env=\"$env\", metric=\"filled_orders_total\"}",
           "interval": "5s",
-          "legendFormat": "✅ 成交流水",
+          "legendFormat": "✅ 成交订单数 ({{window}})",
           "refId": "C"
         },
         {
-          "expr": "sum(quant_risk_blocks_total{env=\"$env\"})",
+          "expr": "quant_windowed_counts{env=\"$env\", metric=\"risk_blocks_total\"}",
           "interval": "5s",
-          "legendFormat": "🛡️ 风控拦截",
+          "legendFormat": "🛡️ 风控拦截 ({{window}})",
           "refId": "D"
         },
         {
@@ -181,9 +242,9 @@
           "refId": "E"
         },
         {
-          "expr": "sum(increase(quant_orders_total{env=\"$env\"}[1m]))",
+          "expr": "sum(increase(quant_orders_total{env=\"$env\", status=~\"pending|new|accepted|submitted|working|live\"}[1m]))",
           "interval": "5s",
-          "legendFormat": "⏱️ 当前分钟订单数",
+          "legendFormat": "⏱️ 当前分钟新单数",
           "refId": "F"
         }
       ],
@@ -325,17 +386,17 @@
       "pluginVersion": "11.2.0",
       "targets": [
         {
-          "expr": "avg(quant_conversion_rates{env=\"$env\", conversion_type=~\"signal_to_order.*\"})",
-          "legendFormat": "信号→订单转化率",
+          "expr": "quant_windowed_rates_percent{env=\"$env\", metric=\"signal_to_order_rate\"}",
+          "legendFormat": "信号→订单转化率 ({{window}})",
           "refId": "A"
         },
         {
-          "expr": "avg(quant_conversion_rates{env=\"$env\", conversion_type=~\"order_to_fill.*\"})",
-          "legendFormat": "订单→成交转化率",
+          "expr": "quant_windowed_rates_percent{env=\"$env\", metric=\"order_to_fill_rate\"}",
+          "legendFormat": "订单→成交转化率 ({{window}})",
           "refId": "B"
         }
       ],
-      "title": "📈 转换效率概览",
+      "title": "📈 转换效率",
       "type": "stat"
     },
     {
@@ -428,12 +489,24 @@
             "type": "prometheus"
           },
           "editorMode": "code",
-          "expr": "sum by (block_reason) (increase(quant_risk_blocks_total{env=\"$env\"}[$__range]))",
+          "expr": "label_replace(label_replace(sum by (reason, window) (quant_risk_block_distribution_window{env=\"$env\"}), \"block_reason\", \"$1\", \"reason\", \"(.*)\"), \"block_reason\", \"其他\", \"block_reason\", \"others\")",
           "format": "table",
           "instant": true,
           "legendFormat": "{{block_reason}}",
           "range": false,
           "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "label_replace(quant_windowed_counts{env=\"$env\", metric=\"risk_blocks_total\"}, \"block_reason\", \"合计\", \"metric\", \".*\")",
+          "format": "table",
+          "instant": true,
+          "legendFormat": "合计",
+          "range": false,
+          "refId": "B"
         }
       ],
       "title": "🛑 风控拦截原因",
@@ -446,15 +519,19 @@
               "__name__": true,
               "env": true,
               "instance": true,
-              "job": true
+              "job": true,
+              "metric": true,
+              "reason": true
             },
             "indexByName": {
               "Value": 1,
-              "block_reason": 0
+              "block_reason": 0,
+              "window": 2
             },
             "renameByName": {
               "Value": "🚫 次数",
-              "block_reason": "📛 拦截原因"
+              "block_reason": "📛 拦截原因",
+              "window": "⏱️ 窗口"
             }
           }
         }
@@ -1488,6 +1565,6 @@
   "timezone": "Asia/Shanghai",
   "title": "🚀 量化交易系统综合监控 v2.0",
   "uid": "quantitative-trading-v2",
-  "version": 6,
+  "version": 7,
   "weekStart": ""
 }

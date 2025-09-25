@@ -327,6 +327,128 @@
       "type": "stat"
     },
     {
+      "datasource": {
+        "type": "prometheus"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto",
+            "cellOptions": {
+              "type": "auto"
+            },
+            "inspect": false
+          },
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 20
+              }
+            ]
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "📛 拦截原因"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 220
+              },
+              {
+                "id": "custom.align",
+                "value": "left"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "🚫 次数"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 120
+              },
+              {
+                "id": "custom.align",
+                "value": "center"
+              }
+            ]
+          }
+        ]
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 24,
+        "x": 0,
+        "y": 14
+      },
+      "id": 24,
+      "options": {
+        "cellHeight": "sm",
+        "footer": {
+          "countRows": false,
+          "fields": "",
+          "reducer": [
+            "sum"
+          ],
+          "show": false
+        },
+        "showHeader": true
+      },
+      "pluginVersion": "11.2.0",
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "sum by (block_reason) (increase(quant_risk_blocks_total{env=\"$env\"}[$__range]))",
+          "format": "table",
+          "instant": true,
+          "legendFormat": "{{block_reason}}",
+          "range": false,
+          "refId": "A"
+        }
+      ],
+      "title": "🛑 风控拦截原因",
+      "transformations": [
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true,
+              "__name__": true,
+              "env": true,
+              "instance": true,
+              "job": true
+            },
+            "indexByName": {
+              "block_reason": 0,
+              "Value": 1
+            },
+            "renameByName": {
+              "block_reason": "📛 拦截原因",
+              "Value": "🚫 次数"
+            }
+          }
+        }
+      ],
+      "type": "table"
+    },
+    {
       "fieldConfig": {
         "defaults": {
           "color": {
@@ -397,11 +519,11 @@
               },
               {
                 "id": "custom.axisLabel",
-                "value": "总盈亏 (K 元)"
+                "value": "实时盈亏 (K元)"
               },
               {
                 "id": "unit",
-                "value": "none"
+                "value": "currencyCNY"
               },
               {
                 "id": "decimals",
@@ -424,11 +546,7 @@
               },
               {
                 "id": "custom.axisPlacement",
-                "value": "right"
-              },
-              {
-                "id": "custom.axisLabel",
-                "value": "副轴 (momentum 元 / 回撤 %)"
+                "value": "left"
               },
               {
                 "id": "unit",
@@ -436,14 +554,14 @@
               },
               {
                 "id": "decimals",
-                "value": 0
+                "value": 1
               }
             ]
           },
           {
             "matcher": {
               "id": "byName",
-              "options": "🔻 回撤 (%)"
+              "options": "🔻 回撤 (K元)"
             },
             "properties": [
               {
@@ -455,15 +573,11 @@
               },
               {
                 "id": "custom.axisPlacement",
-                "value": "right"
-              },
-              {
-                "id": "custom.axisLabel",
-                "value": "副轴 (momentum 元 / 回撤 %)"
+                "value": "left"
               },
               {
                 "id": "unit",
-                "value": "percent"
+                "value": "currencyCNY"
               },
               {
                 "id": "decimals",
@@ -477,7 +591,7 @@
         "h": 9,
         "w": 24,
         "x": 0,
-        "y": 14
+        "y": 21
       },
       "id": 6,
       "options": {
@@ -502,21 +616,21 @@
           "refId": "A"
         },
         {
-          "expr": "sum(quant_realtime_pnl{env=\"$env\", strategy=\"momentum\"})",
+          "expr": "sum(quant_realtime_pnl{env=\"$env\", strategy=\"momentum\"}) / 1000",
           "interval": "5s",
-          "legendFormat": "momentum 盈亏",
+          "legendFormat": "momentum 盈亏 (K元)",
           "refId": "B"
         },
         {
-          "expr": "quant_portfolio_drawdown_percent{env=\"$env\"}",
+          "expr": "((quant_portfolio_drawdown_percent{env=\"$env\"} / 100) * on (env) group_left() quant_account_state{env=\"$env\", metric=\"total_equity\"}) / 1000",
           "interval": "5s",
-          "legendFormat": "🔻 回撤 (%)",
+          "legendFormat": "🔻 回撤 (K元)",
           "refId": "C"
         }
       ],
       "title": "📈 实时盈亏趋势",
       "type": "timeseries",
-      "description": "黄色线：总盈亏 (主轴，K 元)\n绿色线：momentum 盈亏 (副轴，元)\n红色线：🔻 回撤 (副轴，%)\n\n右上角：总盈亏 = +180K ｜回撤= -6.2%"
+      "description": "黄色线：总盈亏 (K 元)\n绿色线：momentum 盈亏 (K 元)\n红色线：🔻 回撤金额 (K 元)\n\n右上角：总盈亏 = +180K ｜最大回撤 = -12K"
     },
     {
       "fieldConfig": {
@@ -575,7 +689,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 23
+        "y": 30
       },
       "id": 7,
       "options": {
@@ -767,7 +881,7 @@
         "h": 9,
         "w": 12,
         "x": 0,
-        "y": 31
+        "y": 38
       },
       "id": 15,
       "options": {
@@ -1017,7 +1131,7 @@
         "h": 9,
         "w": 12,
         "x": 12,
-        "y": 31
+        "y": 38
       },
       "id": 16,
       "options": {
@@ -1269,7 +1383,7 @@
         "h": 9,
         "w": 24,
         "x": 0,
-        "y": 40
+        "y": 47
       },
       "id": 17,
       "options": {
@@ -1405,6 +1519,6 @@
   "timezone": "Asia/Shanghai",
   "title": "🚀 量化交易系统综合监控 v2.0",
   "uid": "quantitative-trading-v2",
-  "version": 3,
+  "version": 4,
   "weekStart": ""
 }

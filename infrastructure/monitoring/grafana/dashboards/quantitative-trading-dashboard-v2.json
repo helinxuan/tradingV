@@ -63,6 +63,10 @@
         },
         "showPercentChange": false,
         "textMode": "value_and_name",
+        "text": {
+          "titleSize": 18,
+          "valueSize": 32
+        },
         "wideLayout": true
       },
       "pluginVersion": "11.2.0",
@@ -138,6 +142,10 @@
         },
         "showPercentChange": false,
         "textMode": "value_and_name",
+        "text": {
+          "titleSize": 18,
+          "valueSize": 32
+        },
         "wideLayout": true
       },
       "pluginVersion": "11.2.0",
@@ -225,6 +233,10 @@
         },
         "showPercentChange": false,
         "textMode": "value_and_name",
+        "text": {
+          "titleSize": 16,
+          "valueSize": 30
+        },
         "wideLayout": false
       },
       "pluginVersion": "11.2.0",
@@ -1472,6 +1484,6 @@
   "timezone": "Asia/Shanghai",
   "title": "🚀 量化交易系统综合监控 v2.0",
   "uid": "quantitative-trading-v2",
-  "version": 5,
+  "version": 6,
   "weekStart": ""
 }

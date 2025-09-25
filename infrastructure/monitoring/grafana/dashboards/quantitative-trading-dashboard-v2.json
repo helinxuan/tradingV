@@ -171,84 +171,15 @@
           "interval": "5s",
           "legendFormat": "📌 活跃标的",
           "refId": "E"
-        }
-      ],
-      "title": "🎯 核心业务指标",
-      "type": "stat"
-    },
-    {
-      "fieldConfig": {
-        "defaults": {
-          "color": {
-            "mode": "palette-classic"
-          },
-          "decimals": 0,
-          "mappings": [],
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "green",
-                "value": null
-              }
-            ]
-          },
-          "unit": "short"
-        },
-        "overrides": []
-      },
-      "gridPos": {
-        "h": 7,
-        "w": 12,
-        "x": 0,
-        "y": 7
-      },
-      "id": 18,
-      "options": {
-        "colorMode": "value",
-        "graphMode": "area",
-        "justifyMode": "auto",
-        "orientation": "horizontal",
-        "percentChangeColorMode": "standard",
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "fields": "",
-          "values": false
-        },
-        "showPercentChange": false,
-        "textMode": "value_and_name",
-        "wideLayout": true
-      },
-      "pluginVersion": "11.2.0",
-      "targets": [
-        {
-          "expr": "sum(quant_risk_blocks_total{env=\"$env\"})",
-          "interval": "5s",
-          "legendFormat": "🛡️ 累计拦截",
-          "refId": "A"
-        },
-        {
-          "expr": "sum(increase(quant_risk_blocks_total{env=\"$env\"}[1m]))",
-          "interval": "5s",
-          "legendFormat": "⚡ 1分钟拦截",
-          "refId": "B"
-        },
-        {
-          "expr": "sum(quant_orders_total{env=\"$env\"})",
-          "interval": "5s",
-          "legendFormat": "📋 累计订单",
-          "refId": "C"
         },
         {
           "expr": "sum(increase(quant_orders_total{env=\"$env\"}[1m]))",
           "interval": "5s",
-          "legendFormat": "⏱️ 1分钟订单",
-          "refId": "D"
+          "legendFormat": "⏱️ 当前分钟订单数",
+          "refId": "F"
         }
       ],
-      "title": "🛡️ 风控与交易节奏",
+      "title": "🎯 核心业务指标",
       "type": "stat"
     },
     {
@@ -274,8 +205,8 @@
       },
       "gridPos": {
         "h": 7,
-        "w": 12,
-        "x": 12,
+        "w": 24,
+        "x": 0,
         "y": 7
       },
       "id": 22,
@@ -339,8 +270,9 @@
             "axisLabel": "",
             "axisPlacement": "auto",
             "barAlignment": 0,
+            "barWidthFactor": 0.6,
             "drawStyle": "line",
-            "fillOpacity": 10,
+            "fillOpacity": 0,
             "gradientMode": "none",
             "hideFrom": {
               "legend": false,
@@ -349,7 +281,7 @@
             },
             "insertNulls": false,
             "lineInterpolation": "linear",
-            "lineWidth": 2,
+            "lineWidth": 3,
             "pointSize": 4,
             "scaleDistribution": {
               "type": "linear"
@@ -374,96 +306,103 @@
               }
             ]
           },
-          "unit": "percent"
+          "unit": "none"
         },
-        "overrides": []
-      },
-      "gridPos": {
-        "h": 9,
-        "w": 24,
-        "x": 0,
-        "y": 14
-      },
-      "id": 26,
-      "options": {
-        "legend": {
-          "calcs": [],
-          "displayMode": "list",
-          "placement": "bottom",
-          "showLegend": true
-        },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "none"
-        }
-      },
-      "targets": [
-        {
-          "expr": "quant_risk_exposure{env=\"$env\",strategy=\"portfolio\",exposure_type=\"relative_limit_pct\"}",
-          "legendFormat": "⚠️ 相对风险敞口",
-          "refId": "A"
-        },
-        {
-          "expr": "quant_risk_exposure{env=\"$env\",strategy=\"portfolio\",exposure_type=\"gross_utilization_pct\"}",
-          "legendFormat": "📊 仓位利用率",
-          "refId": "B"
-        }
-      ],
-      "title": "📈 实时风险敞口趋势",
-      "type": "timeseries"
-    },
-    {
-      "fieldConfig": {
-        "defaults": {
-          "color": {
-            "mode": "palette-classic"
-          },
-          "custom": {
-            "axisBorderShow": false,
-            "axisCenteredZero": false,
-            "axisColorMode": "text",
-            "axisLabel": "",
-            "axisPlacement": "auto",
-            "barAlignment": 0,
-            "barWidthFactor": 0.6,
-            "drawStyle": "line",
-            "fillOpacity": 10,
-            "gradientMode": "none",
-            "hideFrom": {
-              "legend": false,
-              "tooltip": false,
-              "viz": false
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "总盈亏 (K元)"
             },
-            "insertNulls": false,
-            "lineInterpolation": "linear",
-            "lineWidth": 2,
-            "pointSize": 5,
-            "scaleDistribution": {
-              "type": "linear"
-            },
-            "showPoints": "never",
-            "spanNulls": false,
-            "stacking": {
-              "group": "A",
-              "mode": "none"
-            },
-            "thresholdsStyle": {
-              "mode": "off"
-            }
-          },
-          "mappings": [],
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
+            "properties": [
               {
-                "color": "green",
-                "value": null
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#f2c94c"
+                }
+              },
+              {
+                "id": "custom.axisPlacement",
+                "value": "left"
+              },
+              {
+                "id": "custom.axisLabel",
+                "value": "总盈亏 (K 元)"
+              },
+              {
+                "id": "unit",
+                "value": "none"
+              },
+              {
+                "id": "decimals",
+                "value": 1
               }
             ]
           },
-          "unit": "short"
-        },
-        "overrides": []
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "momentum 盈亏"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#27ae60"
+                }
+              },
+              {
+                "id": "custom.axisPlacement",
+                "value": "right"
+              },
+              {
+                "id": "custom.axisLabel",
+                "value": "副轴 (momentum 元 / 回撤 %)"
+              },
+              {
+                "id": "unit",
+                "value": "currencyCNY"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "动态回撤 (%)"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#eb5757"
+                }
+              },
+              {
+                "id": "custom.axisPlacement",
+                "value": "right"
+              },
+              {
+                "id": "custom.axisLabel",
+                "value": "副轴 (momentum 元 / 回撤 %)"
+              },
+              {
+                "id": "unit",
+                "value": "percent"
+              },
+              {
+                "id": "decimals",
+                "value": 1
+              }
+            ]
+          }
+        ]
       },
       "gridPos": {
         "h": 9,
@@ -474,9 +413,11 @@
       "id": 6,
       "options": {
         "legend": {
-          "calcs": [],
-          "displayMode": "list",
-          "placement": "bottom",
+          "calcs": [
+            "lastNotNull"
+          ],
+          "displayMode": "table",
+          "placement": "right",
           "showLegend": true
         },
         "tooltip": {
@@ -486,18 +427,27 @@
       },
       "targets": [
         {
-          "expr": "sum by (strategy) (quant_realtime_pnl{env=\"$env\", strategy=~\"$strategy\"})",
-          "legendFormat": "{{strategy}} 实时盈亏",
+          "expr": "quant_account_state{env=\"$env\", metric=\"total_pnl\"} / 1000",
+          "interval": "5s",
+          "legendFormat": "总盈亏 (K元)",
           "refId": "A"
         },
         {
-          "expr": "quant_account_state{env=\"$env\", metric=\"total_pnl\"}",
-          "legendFormat": "账户总盈亏",
+          "expr": "sum(quant_realtime_pnl{env=\"$env\", strategy=\"momentum\"})",
+          "interval": "5s",
+          "legendFormat": "momentum 盈亏",
           "refId": "B"
+        },
+        {
+          "expr": "quant_portfolio_drawdown_percent{env=\"$env\"}",
+          "interval": "5s",
+          "legendFormat": "动态回撤 (%)",
+          "refId": "C"
         }
       ],
       "title": "📈 实时盈亏趋势",
-      "type": "timeseries"
+      "type": "timeseries",
+      "description": "黄色线：总盈亏 (主轴，K 元)\n绿色线：momentum 盈亏 (副轴，元)\n红色线：动态回撤 (副轴，%)\n\n右上角：总盈亏= +180K ｜回撤= -6.2%"
     },
     {
       "fieldConfig": {
@@ -775,117 +725,6 @@
       ],
       "title": "📊 持仓分布",
       "type": "timeseries"
-    },
-    {
-      "fieldConfig": {
-        "defaults": {
-          "custom": {
-            "align": "auto",
-            "cellOptions": {
-              "type": "auto"
-            },
-            "inspect": false
-          },
-          "mappings": [
-            {
-              "options": {
-                "0": {
-                  "color": "red",
-                  "text": "❌ 异常"
-                },
-                "1": {
-                  "color": "green",
-                  "text": "✅ 健康"
-                }
-              },
-              "type": "value"
-            }
-          ],
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "green",
-                "value": null
-              }
-            ]
-          }
-        },
-        "overrides": []
-      },
-      "gridPos": {
-        "h": 9,
-        "w": 12,
-        "x": 12,
-        "y": 40
-      },
-      "id": 8,
-      "options": {
-        "cellHeight": "sm",
-        "footer": {
-          "countRows": false,
-          "fields": "",
-          "reducer": [
-            "sum"
-          ],
-          "show": false
-        },
-        "showHeader": true
-      },
-      "pluginVersion": "11.2.0",
-      "targets": [
-        {
-          "expr": "last_over_time(quant_service_health{env=\"$env\"}[5m])",
-          "format": "table",
-          "refId": "A"
-        }
-      ],
-      "title": "📡 服务健康详情",
-      "transformations": [
-        {
-          "id": "groupBy",
-          "options": {
-            "fields": {
-              "Value": {
-                "aggregations": [
-                  "lastNotNull"
-                ],
-                "operation": "aggregate"
-              },
-              "env": {
-                "aggregations": [
-                  "lastNotNull"
-                ],
-                "operation": "groupby"
-              },
-              "service_name": {
-                "aggregations": [
-                  "lastNotNull"
-                ],
-                "operation": "groupby"
-              }
-            }
-          }
-        },
-        {
-          "id": "organize",
-          "options": {
-            "excludeByName": {
-              "Time": true,
-              "__name__": true,
-              "instance": true,
-              "job": true
-            },
-            "indexByName": {},
-            "renameByName": {
-              "Value (lastNotNull)": "🚀 状态",
-              "env": "🌍 环境",
-              "service_name": "🔧 服务名称"
-            }
-          }
-        }
-      ],
-      "type": "table"
     },
     {
       "datasource": {

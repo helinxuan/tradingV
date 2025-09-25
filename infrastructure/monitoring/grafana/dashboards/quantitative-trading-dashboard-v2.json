@@ -205,7 +205,7 @@
       },
       "gridPos": {
         "h": 7,
-        "w": 24,
+        "w": 12,
         "x": 0,
         "y": 7
       },
@@ -254,7 +254,76 @@
           "refId": "D"
         }
       ],
-      "title": "⚠️ 实时风险监控",
+      "title": "⚠️ 风险监控概览",
+      "type": "stat"
+    },
+    {
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "decimals": 1,
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "red",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 60
+              },
+              {
+                "color": "green",
+                "value": 85
+              }
+            ]
+          },
+          "unit": "percent"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 12,
+        "x": 12,
+        "y": 7
+      },
+      "id": 23,
+      "options": {
+        "colorMode": "value",
+        "graphMode": "area",
+        "justifyMode": "auto",
+        "orientation": "horizontal",
+        "percentChangeColorMode": "standard",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "showPercentChange": false,
+        "textMode": "value_and_name",
+        "wideLayout": true
+      },
+      "pluginVersion": "11.2.0",
+      "targets": [
+        {
+          "expr": "avg(quant_conversion_rates{env=\"$env\", conversion_type=~\"signal_to_order.*\"})",
+          "legendFormat": "信号→订单转化率",
+          "refId": "A"
+        },
+        {
+          "expr": "avg(quant_conversion_rates{env=\"$env\", conversion_type=~\"order_to_fill.*\"})",
+          "legendFormat": "订单→成交转化率",
+          "refId": "B"
+        }
+      ],
+      "title": "📈 转换效率概览",
       "type": "stat"
     },
     {
@@ -374,7 +443,7 @@
           {
             "matcher": {
               "id": "byName",
-              "options": "动态回撤 (%)"
+              "options": "🔻 回撤 (%)"
             },
             "properties": [
               {
@@ -408,7 +477,7 @@
         "h": 9,
         "w": 24,
         "x": 0,
-        "y": 23
+        "y": 14
       },
       "id": 6,
       "options": {
@@ -441,208 +510,13 @@
         {
           "expr": "quant_portfolio_drawdown_percent{env=\"$env\"}",
           "interval": "5s",
-          "legendFormat": "动态回撤 (%)",
+          "legendFormat": "🔻 回撤 (%)",
           "refId": "C"
         }
       ],
       "title": "📈 实时盈亏趋势",
       "type": "timeseries",
-      "description": "黄色线：总盈亏 (主轴，K 元)\n绿色线：momentum 盈亏 (副轴，元)\n红色线：动态回撤 (副轴，%)\n\n右上角：总盈亏= +180K ｜回撤= -6.2%"
-    },
-    {
-      "fieldConfig": {
-        "defaults": {
-          "color": {
-            "mode": "thresholds"
-          },
-          "mappings": [],
-          "max": 100,
-          "min": 0,
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "red",
-                "value": null
-              },
-              {
-                "color": "yellow",
-                "value": 70
-              },
-              {
-                "color": "green",
-                "value": 90
-              }
-            ]
-          },
-          "unit": "percent"
-        },
-        "overrides": []
-      },
-      "gridPos": {
-        "h": 8,
-        "w": 8,
-        "x": 0,
-        "y": 32
-      },
-      "id": 3,
-      "options": {
-        "colorMode": "value",
-        "minVizHeight": 75,
-        "minVizWidth": 75,
-        "orientation": "auto",
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "fields": "",
-          "values": false
-        },
-        "showThresholdLabels": false,
-        "showThresholdMarkers": true,
-        "sizing": "auto",
-        "textMode": "auto"
-      },
-      "pluginVersion": "11.2.0",
-      "targets": [
-        {
-          "expr": "(sum(quant_service_health{env=\"$env\"}) / count(quant_service_health{env=\"$env\"})) * 100",
-          "legendFormat": "服务健康率",
-          "refId": "A"
-        }
-      ],
-      "title": "🚀 系统健康状态",
-      "type": "gauge"
-    },
-    {
-      "fieldConfig": {
-        "defaults": {
-          "color": {
-            "mode": "thresholds"
-          },
-          "mappings": [],
-          "max": 100,
-          "min": 0,
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "red",
-                "value": null
-              },
-              {
-                "color": "yellow",
-                "value": 30
-              },
-              {
-                "color": "green",
-                "value": 60
-              }
-            ]
-          },
-          "unit": "percent"
-        },
-        "overrides": []
-      },
-      "gridPos": {
-        "h": 8,
-        "w": 8,
-        "x": 8,
-        "y": 32
-      },
-      "id": 4,
-      "options": {
-        "colorMode": "value",
-        "minVizHeight": 75,
-        "minVizWidth": 75,
-        "orientation": "auto",
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "fields": "",
-          "values": false
-        },
-        "showThresholdLabels": false,
-        "showThresholdMarkers": true,
-        "sizing": "auto",
-        "textMode": "auto"
-      },
-      "pluginVersion": "11.2.0",
-      "targets": [
-        {
-          "expr": "avg(quant_conversion_rates{env=\"$env\", conversion_type=~\"signal_to_order.*\"})",
-          "legendFormat": "信号→订单",
-          "refId": "A"
-        }
-      ],
-      "title": "🎯 策略转换效率",
-      "type": "gauge"
-    },
-    {
-      "fieldConfig": {
-        "defaults": {
-          "color": {
-            "mode": "thresholds"
-          },
-          "mappings": [],
-          "max": 100,
-          "min": 0,
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "red",
-                "value": null
-              },
-              {
-                "color": "yellow",
-                "value": 50
-              },
-              {
-                "color": "green",
-                "value": 80
-              }
-            ]
-          },
-          "unit": "percent"
-        },
-        "overrides": []
-      },
-      "gridPos": {
-        "h": 8,
-        "w": 8,
-        "x": 16,
-        "y": 32
-      },
-      "id": 5,
-      "options": {
-        "colorMode": "value",
-        "minVizHeight": 75,
-        "minVizWidth": 75,
-        "orientation": "auto",
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "fields": "",
-          "values": false
-        },
-        "showThresholdLabels": false,
-        "showThresholdMarkers": true,
-        "sizing": "auto",
-        "textMode": "auto"
-      },
-      "pluginVersion": "11.2.0",
-      "targets": [
-        {
-          "expr": "avg(quant_conversion_rates{env=\"$env\", conversion_type=~\"order_to_fill.*\"})",
-          "legendFormat": "订单→成交",
-          "refId": "A"
-        }
-      ],
-      "title": "💹 执行转换效率",
-      "type": "gauge"
+      "description": "黄色线：总盈亏 (主轴，K 元)\n绿色线：momentum 盈亏 (副轴，元)\n红色线：🔻 回撤 (副轴，%)\n\n右上角：总盈亏 = +180K ｜回撤= -6.2%"
     },
     {
       "fieldConfig": {
@@ -698,10 +572,10 @@
         "overrides": []
       },
       "gridPos": {
-        "h": 9,
+        "h": 8,
         "w": 12,
         "x": 0,
-        "y": 40
+        "y": 23
       },
       "id": 7,
       "options": {
@@ -893,7 +767,7 @@
         "h": 9,
         "w": 12,
         "x": 0,
-        "y": 49
+        "y": 31
       },
       "id": 15,
       "options": {
@@ -1143,7 +1017,7 @@
         "h": 9,
         "w": 12,
         "x": 12,
-        "y": 49
+        "y": 31
       },
       "id": 16,
       "options": {
@@ -1395,7 +1269,7 @@
         "h": 9,
         "w": 24,
         "x": 0,
-        "y": 58
+        "y": 40
       },
       "id": 17,
       "options": {

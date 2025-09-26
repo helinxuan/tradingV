@@ -157,7 +157,7 @@
           "refId": "A"
         },
         {
-          "expr": "sum(quant_orders_total{env=\"$env\"})",
+          "expr": "sum(quant_orders_total{env=\"$env\",status=\"created\"})",
           "interval": "5s",
           "legendFormat": "📋 订单总数",
           "refId": "B"
@@ -181,7 +181,7 @@
           "refId": "E"
         },
         {
-          "expr": "sum(increase(quant_orders_total{env=\"$env\"}[1m]))",
+          "expr": "sum(increase(quant_orders_total{env=\"$env\",status=\"created\"}[1m]))",
           "interval": "5s",
           "legendFormat": "⏱️ 当前分钟订单数",
           "refId": "F"

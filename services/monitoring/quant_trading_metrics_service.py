@@ -53,6 +53,32 @@ class StrategyMetrics:
     risk_blocks: int = 0
 
 
+class DedupCache:
+    """Bounded cache for deduplicating incoming events by key."""
+
+    def __init__(self, max_size: int = 200_000):
+        self.max_size = max_size
+        self._items: Set[str] = set()
+        self._order: deque[str] = deque()
+
+    def mark(self, key: Optional[str]) -> bool:
+        """Return True if key is new and record it; False if seen before or invalid."""
+
+        if not key:
+            return False
+        if key in self._items:
+            return False
+
+        self._items.add(key)
+        self._order.append(key)
+
+        if len(self._order) > self.max_size:
+            oldest = self._order.popleft()
+            self._items.discard(oldest)
+
+        return True
+
+
 class QuantTradingMetricsService:
     """量化交易业务监控服务"""
     
@@ -151,6 +177,11 @@ class QuantTradingMetricsService:
         self.consumers: Dict[str, AIOKafkaConsumer] = {}
         self._background_tasks: List[asyncio.Task] = []
         self._peak_equity: float = 0.0
+
+        dedup_cache_size = int(os.getenv("TRADING_METRICS_DEDUP_CACHE", "200000"))
+        self._order_dedup = DedupCache(dedup_cache_size)
+        self._fill_dedup = DedupCache(dedup_cache_size)
+        self._risk_dedup = DedupCache(dedup_cache_size)
 
     @staticmethod
     def _format_event_time_label(value: Any) -> str:
@@ -591,42 +622,25 @@ class QuantTradingMetricsService:
                     order_data = message.value
                     payload = order_data.get('payload', order_data)
                     trace_id = order_data.get('trace_id', 'unknown')  # 从 MessageEnvelope 获取 trace_id
-                    
+
+                    client_oid = payload.get('client_oid')
+                    if not client_oid:
+                        logger.debug("跳过缺少client_oid的订单消息", trace_id=trace_id)
+                        continue
+
                     symbol = payload.get('symbol', 'unknown')
                     side = payload.get('side', 'unknown')
                     strategy = payload.get('strategy', 'unknown')
-                    status = payload.get('status', 'unknown')
                     order_type = payload.get('order_type', 'market')
-                    client_oid = payload.get('client_oid', 'unknown')
+                    status_raw = payload.get('status')
                     quantity = payload.get('quantity', 0)
                     price = payload.get('price', 0)
-                    
+
                     # 转换为字符串标签 (Prometheus标签必须是字符串)
                     quantity_str = f"{quantity:.0f}" if isinstance(quantity, (int, float)) else str(quantity)
                     price_str = f"{price:.2f}" if isinstance(price, (int, float)) else str(price)
 
-                    # 已由 *_event_time 序列承载事件时间
-
-                    # 订单统计
-                    order_labels = (
-                        self.env,
-                        symbol,
-                        side,
-                        order_type,
-                        strategy,
-                        status,
-                    )
-                    self.orders_total.labels(
-                        env=self.env,
-                        symbol=symbol,
-                        side=side,
-                        order_type=order_type,
-                        strategy=strategy,
-                        status=status
-                    ).inc()
-                    self._order_counter_totals[order_labels] += 1
-
-                    # 设置订单创建时间（epoch秒）
+                    # 设置订单创建时间（epoch毫秒）
                     try:
                         event_epoch = (
                             order_data.get('event_time') or payload.get('create_time')
@@ -654,17 +668,39 @@ class QuantTradingMetricsService:
                         client_oid=client_oid,
                         trace_id=trace_id
                     ).set(event_ms)
-                    
-                    # 新订单处理
-                    if status in ['pending', 'new', None]:
-                        # 计算执行延迟
+
+                    symbol_label = self._label_value(symbol)
+                    side_label = self._label_value(side)
+                    order_type_label = self._label_value(order_type, default='market')
+                    strategy_label = self._label_value(strategy, default='default')
+
+                    if self._order_dedup.mark(client_oid):
+                        status_label = 'created'
+                        self.orders_total.labels(
+                            env=self.env,
+                            symbol=symbol_label,
+                            side=side_label,
+                            order_type=order_type_label,
+                            strategy=strategy_label,
+                            status=status_label
+                        ).inc()
+
+                        labels = (
+                            self.env,
+                            symbol_label,
+                            side_label,
+                            order_type_label,
+                            strategy_label,
+                            status_label,
+                        )
+                        self._order_counter_totals[labels] += 1
+
                         if trace_id and trace_id != 'unknown':
                             self._calculate_execution_latency(trace_id, symbol, strategy)
-                        
-                        # 更新策略统计
-                        self.strategy_metrics[strategy].orders_placed += 1
-                        
-                        # 缓存订单 - 使用订单的实际创建时间
+
+                        strategy_stats = self.strategy_metrics[strategy]
+                        strategy_stats.orders_placed += 1
+
                         order_create_time = payload.get('create_time')
                         if order_create_time:
                             try:
@@ -673,49 +709,28 @@ class QuantTradingMetricsService:
                                 else:
                                     order_time = datetime.fromtimestamp(order_create_time)
                             except Exception:
-                                order_time = datetime.now()  # 解析失败时使用当前时间
+                                order_time = datetime.now()
                         else:
-                            order_time = datetime.now()  # 没有时间戳时使用当前时间
-                            
+                            order_time = datetime.now()
+
                         order_record = {
                             'symbol': symbol,
                             'side': side,
                             'strategy': strategy,
-                            'client_oid': payload.get('client_oid'),
+                            'client_oid': client_oid,
                             'timestamp': order_time,
                             'quantity': payload.get('quantity', 0)
                         }
                         self.order_buffer.append(order_record)
-                        
-                        # 更新符号活动
                         self.symbol_activity[symbol]['orders'] += 1
-                    
-                    # 风控拦截处理
-                    elif status == 'rejected':
-                        raw_reason = payload.get('reject_reason', 'unknown')
-                        reason = self._label_value(raw_reason, default='unknown')
-                        symbol_label = self._label_value(symbol)
-                        strategy_label = self._label_value(strategy, default='default')
-                        self.risk_blocks_total.labels(
-                            env=self.env,
-                            symbol=symbol_label,
-                            strategy=strategy_label,
-                            block_reason=reason
-                        ).inc()
-                        self._risk_counter_totals[(self.env, symbol_label, strategy_label, reason)] += 1
 
-                        self.strategy_metrics[strategy].risk_blocks += 1
-
-                        logger.info("订单被风控拦截",
-                                  symbol=symbol,
-                                  strategy=strategy,
-                                  reason=reason)
-                    
-                    logger.debug("处理订单消息",
-                               symbol=symbol,
-                               side=side,
-                               strategy=strategy,
-                               status=status)
+                    logger.debug(
+                        "处理订单消息",
+                        symbol=symbol,
+                        side=side,
+                        strategy=strategy,
+                        status=status_raw,
+                    )
                     
                 except Exception as e:
                     logger.error("处理订单消息时出错", error=str(e))
@@ -744,6 +759,24 @@ class QuantTradingMetricsService:
                     risk_data = message.value
                     payload = risk_data.get('payload', risk_data)
 
+                    event_id = (
+                        payload.get('event_id')
+                        or risk_data.get('event_id')
+                        or payload.get('trace_id')
+                        or risk_data.get('trace_id')
+                    )
+                    if not event_id:
+                        composite = (
+                            payload.get('symbol'),
+                            payload.get('client_oid'),
+                            payload.get('reason_code'),
+                            payload.get('event_time'),
+                        )
+                        event_id = ':'.join(str(item) for item in composite if item is not None)
+
+                    if not self._risk_dedup.mark(str(event_id)):
+                        continue
+
                     symbol = payload.get('symbol', 'unknown')
                     strategy = payload.get('strategy', 'unknown')
                     reason_value = (
@@ -771,6 +804,7 @@ class QuantTradingMetricsService:
                         symbol=symbol,
                         strategy=strategy,
                         reason=block_reason,
+                        event_id=event_id,
                     )
                 except Exception as e:
                     logger.error("处理风控事件时出错", error=str(e))
@@ -799,49 +833,63 @@ class QuantTradingMetricsService:
                     fill_data = message.value
                     payload = fill_data.get('payload', fill_data)
                     trace_id = fill_data.get('trace_id', 'unknown')  # 从 MessageEnvelope 获取 trace_id
-                    
+
+                    client_oid = payload.get('client_oid')
+                    if not client_oid:
+                        logger.debug("Skip fill metrics due to missing client_oid", trace_id=trace_id)
+                        continue
+
                     symbol = payload.get('symbol', 'unknown')
                     side = payload.get('side', 'unknown')
                     strategy = payload.get('strategy', 'unknown')
-                    client_oid = payload.get('client_oid', 'unknown')
                     fill_price = payload.get('fill_price', 0.0)
                     fill_quantity = payload.get('fill_quantity', 0.0)
-                    
+
                     # 过滤无效的成交记录（与持久化服务保持一致）
                     if fill_quantity <= 0:
                         logger.debug("Skip fill metrics due to zero quantity", client_oid=client_oid)
                         continue
-                    
+
                     if fill_price <= 0:
-                        logger.debug("Skip fill metrics due to zero price", 
-                                   client_oid=client_oid, 
-                                   price=fill_price)
+                        logger.debug(
+                            "Skip fill metrics due to zero price",
+                            client_oid=client_oid,
+                            price=fill_price,
+                        )
                         continue
-                    
+
+                    symbol_label = self._label_value(symbol)
+                    side_label = self._label_value(side)
+                    strategy_label = self._label_value(strategy, default='default')
+
+                    fill_event_id = (
+                        payload.get('fill_id')
+                        or fill_data.get('fill_id')
+                        or f"{client_oid}:{payload.get('fill_time')}:{fill_price}:{fill_quantity}"
+                    )
+                    if not self._fill_dedup.mark(str(fill_event_id)):
+                        continue
+
                     # 转换为字符串标签 (Prometheus标签必须是字符串)
                     quantity_str = f"{fill_quantity:.0f}" if isinstance(fill_quantity, (int, float)) else str(fill_quantity)
                     price_str = f"{fill_price:.2f}" if isinstance(fill_price, (int, float)) else str(fill_price)
 
-                    # 已由 *_event_time 序列承载事件时间
-
                     # 成交统计
                     fill_labels = (
                         self.env,
-                        symbol,
-                        side,
-                        strategy,
-                        quantity_str,
-                        price_str,
+                        symbol_label,
+                        side_label,
+                        strategy_label,
                     )
                     self.fills_total.labels(
                         env=self.env,
-                        symbol=symbol,
-                        side=side,
-                        strategy=strategy
+                        symbol=symbol_label,
+                        side=side_label,
+                        strategy=strategy_label
                     ).inc()
                     self._fill_counter_totals[fill_labels] += 1
 
-                    # 设置成交时间（epoch秒）
+                    # 设置成交时间（epoch毫秒）
                     try:
                         event_epoch = (
                             fill_data.get('event_time') or payload.get('fill_time')
@@ -869,13 +917,13 @@ class QuantTradingMetricsService:
                         client_oid=client_oid,
                         trace_id=trace_id
                     ).set(event_ms)
-                    
+
                     # 更新策略统计
                     self.strategy_metrics[strategy].fills_received += 1
-                    
+
                     # 更新符号活动
                     self.symbol_activity[symbol]['fills'] += 1
-                    
+
                     # 缓存成交记录 - 使用成交的实际时间
                     fill_time = payload.get('fill_time')
                     if fill_time:
@@ -888,7 +936,7 @@ class QuantTradingMetricsService:
                             fill_timestamp = datetime.now()  # 解析失败时使用当前时间
                     else:
                         fill_timestamp = datetime.now()  # 没有时间戳时使用当前时间
-                        
+
                     fill_record = {
                         'symbol': symbol,
                         'side': side,
@@ -898,13 +946,16 @@ class QuantTradingMetricsService:
                         'quantity': fill_quantity
                     }
                     self.fill_buffer.append(fill_record)
-                    
-                    logger.debug("处理成交",
-                               symbol=symbol,
-                               side=side,
-                               strategy=strategy,
-                               price=fill_price,
-                               quantity=fill_quantity)
+
+                    logger.debug(
+                        "处理成交",
+                        symbol=symbol,
+                        side=side,
+                        strategy=strategy,
+                        price=fill_price,
+                        quantity=fill_quantity,
+                        fill_id=fill_event_id,
+                    )
                     
                 except Exception as e:
                     logger.error("处理成交消息时出错", error=str(e))
@@ -1109,12 +1160,15 @@ class QuantTradingMetricsService:
         try:
             order_rows = self.ch_client.execute(
                 """
-                SELECT symbol, side, order_type, strategy, status,
-                       quantity, price, client_oid, trace_id, 
-                       toString(min(create_time)) as event_time, count() AS cnt
+                SELECT
+                    symbol,
+                    side,
+                    order_type,
+                    strategy,
+                    uniqExact(client_oid) AS cnt
                 FROM trading.orders_unified_core
                 WHERE env = %(env)s AND account_id = %(account_id)s
-                GROUP BY symbol, side, order_type, strategy, status, quantity, price, client_oid, trace_id
+                GROUP BY symbol, side, order_type, strategy
                 """,
                 {"env": env, "account_id": self.account_id},
             )
@@ -1122,18 +1176,20 @@ class QuantTradingMetricsService:
             logger.warning("查询订单持久化数据失败", error=str(exc))
             order_rows = []
 
-        for symbol, side, order_type, strategy, status, quantity, price, client_oid, trace_id, event_time, count in order_rows:
-            # 格式化数量和价格
-            quantity_str = f"{quantity:.0f}" if isinstance(quantity, (int, float)) else str(quantity)
-            price_str = f"{price:.2f}" if isinstance(price, (int, float)) else str(price)
-            
+        for symbol, side, order_type, strategy, count in order_rows:
+            symbol_label = self._label_value(symbol)
+            side_label = self._label_value(side)
+            order_type_label = self._label_value(order_type, default="market")
+            strategy_label = self._label_value(strategy, default="default")
+            status_label = "created"
+
             labels = (
                 env,
-                self._label_value(symbol),
-                self._label_value(side),
-                self._label_value(order_type, default="market"),
-                self._label_value(strategy, default="default"),
-                self._label_value(status, default="pending"),
+                symbol_label,
+                side_label,
+                order_type_label,
+                strategy_label,
+                status_label,
             )
             recorded = self._order_counter_totals.get(labels, 0)
             if count > recorded:
@@ -1143,7 +1199,7 @@ class QuantTradingMetricsService:
                     side=labels[2],
                     order_type=labels[3],
                     strategy=labels[4],
-                    status=labels[5]
+                    status=labels[5],
                 ).inc(count - recorded)
                 self._order_counter_totals[labels] = count
 
@@ -1151,7 +1207,24 @@ class QuantTradingMetricsService:
         try:
             fill_rows = self.ch_client.execute(
                 """
-                SELECT symbol, side, strategy, count() AS cnt
+                SELECT
+                    symbol,
+                    side,
+                    strategy,
+                    uniqExact(
+                        coalesce(
+                            nullIf(fill_id, ''),
+                            concat(
+                                client_oid,
+                                '_',
+                                toString(fill_time),
+                                '_',
+                                toString(fill_price),
+                                '_',
+                                toString(fill_quantity)
+                            )
+                        )
+                    ) AS cnt
                 FROM trading.fills_core
                 WHERE env = %(env)s AND account_id = %(account_id)s
                 GROUP BY symbol, side, strategy
@@ -1163,19 +1236,18 @@ class QuantTradingMetricsService:
             fill_rows = []
 
         for symbol, side, strategy, count in fill_rows:
-            labels = (
-                env,
-                self._label_value(symbol),
-                self._label_value(side),
-                self._label_value(strategy, default="default"),
-            )
+            symbol_label = self._label_value(symbol)
+            side_label = self._label_value(side)
+            strategy_label = self._label_value(strategy, default="default")
+
+            labels = (env, symbol_label, side_label, strategy_label)
             recorded = self._fill_counter_totals.get(labels, 0)
             if count > recorded:
                 self.fills_total.labels(
                     env=labels[0],
                     symbol=labels[1],
                     side=labels[2],
-                    strategy=labels[3]
+                    strategy=labels[3],
                 ).inc(count - recorded)
                 self._fill_counter_totals[labels] = count
 
@@ -1183,7 +1255,26 @@ class QuantTradingMetricsService:
         try:
             risk_rows = self.ch_client.execute(
                 """
-                SELECT symbol, strategy, reason_code, count() AS cnt
+                SELECT
+                    symbol,
+                    strategy,
+                    reason_code,
+                    uniqExact(
+                        coalesce(
+                            nullIf(event_id, ''),
+                            concat(
+                                toString(event_time),
+                                '_',
+                                coalesce(reason_code, ''),
+                                '_',
+                                coalesce(trace_id, ''),
+                                '_',
+                                coalesce(symbol, ''),
+                                '_',
+                                coalesce(strategy, '')
+                            )
+                        )
+                    ) AS cnt
                 FROM trading.risk_events
                 WHERE env = %(env)s AND account_id = %(account_id)s
                 GROUP BY symbol, strategy, reason_code
@@ -1195,12 +1286,11 @@ class QuantTradingMetricsService:
             risk_rows = []
 
         for symbol, strategy, reason_code, count in risk_rows:
-            labels = (
-                env,
-                self._label_value(symbol),
-                self._label_value(strategy, default="default"),
-                self._label_value(reason_code, default="unknown"),
-            )
+            symbol_label = self._label_value(symbol)
+            strategy_label = self._label_value(strategy, default="default")
+            reason_label = self._label_value(reason_code, default="unknown")
+
+            labels = (env, symbol_label, strategy_label, reason_label)
             recorded = self._risk_counter_totals.get(labels, 0)
             if count > recorded:
                 self.risk_blocks_total.labels(

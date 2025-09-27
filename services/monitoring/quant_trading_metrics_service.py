@@ -27,6 +27,7 @@ from prometheus_client import Counter, Gauge, Histogram, Info, start_http_server
 from configs.base import TradingConfig
 from infrastructure.clickhouse.client import create_client
 from monitoring.observability import setup_observability
+from services.common.risk_reasons import normalize_reason_code, translate_reason_code
 
 logger = structlog.get_logger()
 
@@ -779,12 +780,20 @@ class QuantTradingMetricsService:
 
                     symbol = payload.get('symbol', 'unknown')
                     strategy = payload.get('strategy', 'unknown')
-                    reason_value = (
+                    raw_reason_value = (
                         payload.get('reason_code')
+                        or payload.get('reason_display')
                         or payload.get('reason')
                         or 'unknown'
                     )
-                    block_reason = self._label_value(reason_value, default='unknown')
+                    reason_code = normalize_reason_code(str(raw_reason_value))
+                    reason_display = translate_reason_code(
+                        reason_code,
+                        original_text=payload.get('reason_display')
+                        or payload.get('reason')
+                        or str(raw_reason_value),
+                    )
+                    block_reason = self._label_value(reason_display, default='未知原因')
                     symbol_label = self._label_value(symbol)
                     strategy_label = self._label_value(strategy, default='default')
 
@@ -804,6 +813,7 @@ class QuantTradingMetricsService:
                         symbol=symbol,
                         strategy=strategy,
                         reason=block_reason,
+                        reason_code=reason_code,
                         event_id=event_id,
                     )
                 except Exception as e:
@@ -1288,7 +1298,9 @@ class QuantTradingMetricsService:
         for symbol, strategy, reason_code, count in risk_rows:
             symbol_label = self._label_value(symbol)
             strategy_label = self._label_value(strategy, default="default")
-            reason_label = self._label_value(reason_code, default="unknown")
+            normalized_code = normalize_reason_code(reason_code)
+            reason_display = translate_reason_code(normalized_code, original_text=reason_code)
+            reason_label = self._label_value(reason_display, default="未知原因")
 
             labels = (env, symbol_label, strategy_label, reason_label)
             recorded = self._risk_counter_totals.get(labels, 0)

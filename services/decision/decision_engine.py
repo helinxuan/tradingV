@@ -19,6 +19,7 @@ from infrastructure.common.trace_id_generator import TraceIdGenerator
 from infrastructure.kafka.consumer import AsyncConsumer
 from infrastructure.kafka.producer import AsyncProducer
 from services.common import Position, ServiceHealthServer
+from services.common.risk_reasons import normalize_reason_code, translate_reason_code
 from monitoring import Observability, SLOConfig, setup_observability
 
 logger = structlog.get_logger()
@@ -924,15 +925,7 @@ class DecisionEngine:
 
     @staticmethod
     def _normalize_risk_reason(reason: str) -> str:
-        if not reason:
-            return "unknown"
-        normalized = reason.strip().lower()
-        for char in (" ", "-", "(", ")", "/", ":", ","):
-            normalized = normalized.replace(char, "_")
-        while "__" in normalized:
-            normalized = normalized.replace("__", "_")
-        normalized = normalized.strip("_")
-        return normalized or "unknown"
+        return normalize_reason_code(reason)
 
     async def _record_risk_block(
         self,
@@ -949,6 +942,7 @@ class DecisionEngine:
 
         event_time = datetime.now(timezone.utc)
         reason_code = self._normalize_risk_reason(risk_result.reason)
+        reason_display = translate_reason_code(reason_code, original_text=risk_result.reason)
         signal = intent.signal
         target_position = signal.target_position
         payload: Dict[str, Any] = {
@@ -965,6 +959,7 @@ class DecisionEngine:
             "notional": round(intent.notional, 2),
             "reason_code": reason_code,
             "reason": risk_result.reason,
+            "reason_display": reason_display,
             "context": risk_result.context,
             "signal_id": signal.signal_id,
             "signal_strength": signal.signal_strength,

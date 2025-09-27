@@ -20,6 +20,7 @@ from infrastructure.kafka.consumer import AsyncConsumer
 from infrastructure.kafka.producer import AsyncProducer
 from monitoring import Observability, SLOConfig, setup_observability
 from services.common import Position, ServiceHealthServer
+from services.common.risk_reasons import normalize_reason_code, translate_reason_code
 
 logger = structlog.get_logger()
 
@@ -574,8 +575,15 @@ class OrderPersistenceService:
         if not isinstance(context_data, dict):
             context_data = {"raw": context_data}
 
-        reason_code = str(payload.get("reason_code") or payload.get("reason") or "unknown")
-        reason = str(payload.get("reason") or reason_code)
+        raw_reason_code = payload.get("reason_code") or payload.get("reason") or "unknown"
+        reason_code = normalize_reason_code(str(raw_reason_code))
+        reason_display = translate_reason_code(reason_code, original_text=payload.get("reason_display") or payload.get("reason") or str(raw_reason_code))
+
+        original_reason = payload.get("reason")
+        if original_reason and "reason_raw" not in context_data:
+            context_data["reason_raw"] = original_reason
+        if "reason_display" not in context_data:
+            context_data["reason_display"] = reason_display
 
         order_quantity = _safe_int(payload.get("order_quantity"), 0)
         notional = _safe_float(payload.get("notional"), 0.0)
@@ -597,7 +605,7 @@ class OrderPersistenceService:
             "order_quantity": order_quantity,
             "notional": notional,
             "reason_code": reason_code,
-            "reason": reason,
+            "reason": reason_display,
             "context": json.dumps(context_data, ensure_ascii=False, default=str),
             "signal_id": payload.get("signal_id", ""),
             "signal_strength": signal_strength,

@@ -82,12 +82,19 @@ class ClickHouseIngestService:
             for strategy in strategy_list
         ]
 
-        self.ch_client = create_client(
+        common_client_kwargs = dict(
             host=config.env.clickhouse_host,
             port=config.env.clickhouse_http_port,
             database=config.env.clickhouse_database,
             username=config.env.clickhouse_user,
             password=config.env.clickhouse_password,
+        )
+
+        self.market_client = create_client(**common_client_kwargs)
+        self.signal_client = (
+            create_client(**common_client_kwargs)
+            if self.signal_topics
+            else None
         )
 
         self.market_consumer: Optional[AsyncConsumer] = None
@@ -136,7 +143,9 @@ class ClickHouseIngestService:
                 observability=self.observability,
             )
 
-        await asyncio.to_thread(self.ch_client.connect)
+        await asyncio.to_thread(self.market_client.connect)
+        if self.signal_client:
+            await asyncio.to_thread(self.signal_client.connect)
         await self.market_consumer.start()
         if self.signal_consumer:
             await self.signal_consumer.start()
@@ -160,7 +169,9 @@ class ClickHouseIngestService:
             await self.signal_consumer.stop()
 
         await self.health_server.stop()
-        self.ch_client.disconnect()
+        self.market_client.disconnect()
+        if self.signal_client:
+            self.signal_client.disconnect()
         logger.info("ClickHouse ingest service stopped")
 
     async def _handle_market_event(self, envelope: MessageEnvelope) -> None:
@@ -169,7 +180,7 @@ class ClickHouseIngestService:
             return
         try:
             await asyncio.to_thread(
-                self.ch_client.insert,
+                self.market_client.insert,
                 "trading.market_bars_1m_core",
                 rows,
                 column_names=list(self.MARKET_COLUMNS),
@@ -185,9 +196,12 @@ class ClickHouseIngestService:
         rows = self._build_signal_rows(envelope)
         if not rows:
             return
+        if not self.signal_client:
+            logger.warning("Signal client unavailable, skip insert", topics=self.signal_topics)
+            return
         try:
             await asyncio.to_thread(
-                self.ch_client.insert,
+                self.signal_client.insert,
                 "trading.signals_core",
                 rows,
                 column_names=list(self.SIGNAL_COLUMNS),

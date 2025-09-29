@@ -16,21 +16,17 @@ import subprocess
 import signal
 import time
 import argparse
-import json
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional
 from dataclasses import dataclass
 from datetime import datetime
 import psutil
 import structlog
-from concurrent.futures import ThreadPoolExecutor, as_completed
 import threading
 
 # 添加项目根目录到 Python 路径
 project_root = Path(__file__).parent.parent
 sys.path.insert(0, str(project_root))
-
-from configs.base import EnvConfig
 
 logger = structlog.get_logger()
 
@@ -208,8 +204,11 @@ class ServiceManager:
                 dependencies=[],
                 startup_timeout=90,
                 health_check_interval=3.0,
-                priority=6,
-                health_check_endpoint="http://localhost:8007/health"
+                priority=7,  # 调整优先级，晚于metrics服务启动
+                health_check_endpoint="http://localhost:8007/health",
+                env_vars={
+                    "TRADING_CLICKHOUSE_INGEST_METRICS_PORT": "9008"  # 避免与9007端口冲突
+                }
             ),
             "quant_trading_metrics": ServiceConfig(
                 name="Quant Trading Metrics Service",

@@ -366,7 +366,12 @@ async def main() -> None:
     config.service.name = "clickhouse_ingest"
     config.service.log_level = log_level
 
-    metrics_port = args.metrics_port or (args.port + 1000)
+    # 优先使用环境变量指定的端口，避免端口冲突
+    metrics_port = (
+        args.metrics_port or 
+        int(os.getenv("TRADING_CLICKHOUSE_INGEST_METRICS_PORT", "0")) or 
+        (args.port + 1000)
+    )
     observability = setup_observability(
         service_name=config.service.name,
         environment=config.env.env,

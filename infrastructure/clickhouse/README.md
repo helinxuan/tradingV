@@ -1,179 +1,101 @@
 # ClickHouse 配置管理
 
-## 🎯 问题解决
+## 🎯 新的 Kafka → ClickHouse 链路
 
-### 原问题：硬编码IP地址
-```sql
--- ❌ 硬编码方式 - 不推荐
-CREATE TABLE trading.fills_stg (
-    raw String
-) ENGINE = Kafka()
-SETTINGS
-    kafka_broker_list = '103.121.95.96:9094',  -- 硬编码生产IP
-    ...
-```
+### 目标：移除 KafkaEngine `_stg` 表
+- 所有 `_stg` KafkaEngine 表及物化视图已经从 `ddl.sql` 中删除。
+- 行情、信号、订单、成交等数据由持久化服务直接批量写入 `_core` 表。
+- 减少 ClickHouse 消费 Kafka 的压力，避免 KafkaEngine 队列堆积风险。
 
-### 解决方案：动态配置管理
+### 新方案亮点
+- ✅ **Kafka Consumer 直写**：`services/data/clickhouse_ingest_service.py` 与 `services/execution/order_persistence_service.py` 直接消费 Kafka 并批量插入 ClickHouse。
+- ✅ **批处理落库**：消费端在内存中整理批量记录，统一调用 ClickHouse HTTP 接口，降低写入延迟。
+- ✅ **配置无侵入**：`ddl.sql` 仅保留 `_core` 表结构，可重复执行，兼容开发/纸盘/实盘环境。
+- ✅ **运行监控**：新服务自带 `/health` 健康检查与 Prometheus 指标，方便排查数据延迟。
 
-#### 1. 环境配置文件 (.env)
+## ⚙️ 环境配置
+
+### 1. 环境变量 (`.env`)
 ```bash
 # Trading System Environment Variables
 TRADING_ENV=dev
 
-# Kafka - dev环境
+# Kafka
 TRADING_KAFKA_BOOTSTRAP_SERVERS=192.168.0.3:9094
 TRADING_KAFKA_GROUP_ID_PREFIX=trading
 
-# ClickHouse - dev环境  
+# ClickHouse
 TRADING_CLICKHOUSE_HOST=192.168.0.3
 TRADING_CLICKHOUSE_PORT=9000
 TRADING_CLICKHOUSE_HTTP_PORT=8124
 TRADING_CLICKHOUSE_DATABASE=trading
 TRADING_CLICKHOUSE_USER=default
 TRADING_CLICKHOUSE_PASSWORD=123456
+
+# 可选：需要同时监听多个策略信号时使用
+TRADING_SIGNAL_STRATEGIES=momentum,mean_reversion
 ```
 
-#### 2. 动态DDL生成器 (generate_ddl.py)
-```python
-#!/usr/bin/env python3
-"""
-根据环境变量动态生成ClickHouse DDL
-避免硬编码配置，支持多环境部署
-"""
-
-def generate_kafka_table(config, table_name, topic, consumers=1):
-    return f"""
-CREATE TABLE {config['database']}.{table_name} (
-    raw String COMMENT '原始Kafka消息(JSONEachRow)'
-) ENGINE = Kafka()
-SETTINGS
-    kafka_broker_list = '{config['kafka_bootstrap']}',
-    kafka_topic_list = '{topic}',
-    kafka_group_name = '{config['kafka_group_prefix']}_{table_name}',
-    kafka_format = 'JSONEachRow',
-    kafka_num_consumers = {consumers};
-"""
-```
-
-#### 3. 使用方法
+### 2. 初始化数据库结构
 ```bash
-# 1. 激活虚拟环境并加载 .env（由 init.py 生成）
-# Windows PowerShell
-venv\Scripts\Activate.ps1
-# Linux/macOS
-source venv/bin/activate
-
-# 2. 生成 Kafka 表更新 SQL（如需更新 KafkaEngine 配置）
-python infrastructure/clickhouse/generate_ddl.py
-
-# 3. 初始化/更新表结构（推荐通过初始化脚本执行 ddl.sql）
+# 初始化 Kafka/ClickHouse/配置等
 python init.py --env dev
 
-# 或者手动在 ClickHouse HTTP 接口执行 ddl.sql（需先替换占位符）
-# 将 ddl.sql 中的 ${KAFKA_BOOTSTRAP_SERVERS} 替换为实际地址后执行
+# 或者仅执行 DDL
+cat infrastructure/clickhouse/ddl.sql | \
+curl -u default:123456 "http://$TRADING_CLICKHOUSE_HOST:$TRADING_CLICKHOUSE_HTTP_PORT" \
+     -d @-
 ```
 
-## 🏗️ 多环境配置
+## 🚀 数据落地服务
 
-### 开发环境 (.env.dev)
+### 1. 启动核心服务
 ```bash
-TRADING_ENV=dev
-TRADING_KAFKA_BOOTSTRAP_SERVERS=192.168.0.3:9094
-TRADING_CLICKHOUSE_HOST=192.168.0.3
+# 推荐通过统一脚本启动
+python scripts/start_services.py --env dev --services clickhouse_ingest,order_persistence
+
+# 或分别启动
+python -m services.data.clickhouse_ingest_service --env dev --port 8007
+python -m services.execution.order_persistence_service --env dev --port 8006
 ```
 
-### 测试环境 (.env.test) 
-```bash
-TRADING_ENV=test
-TRADING_KAFKA_BOOTSTRAP_SERVERS=test-kafka:9092
-TRADING_CLICKHOUSE_HOST=test-clickhouse
-```
+### 2. 服务职责
+| 服务 | Kafka Topic | ClickHouse 表 |
+|------|-------------|----------------|
+| `clickhouse_ingest_service` | `market.{env}.v1`、`signals.{env}.v1.{strategy}` | `trading.market_bars_1m_core`、`trading.signals_core` |
+| `order_persistence_service` | `orders.unified.{env}.v1.core`、`fills.{env}.v1.core`、`risk.{env}.v1.events` | `trading.orders_unified_core`、`trading.fills_core`、`trading.risk_events` 等 |
 
-### 生产环境 (.env.prod)
-```bash
-TRADING_ENV=prod
-TRADING_KAFKA_BOOTSTRAP_SERVERS=prod-kafka-cluster:9092
-TRADING_CLICKHOUSE_HOST=prod-clickhouse-cluster
-```
+两者均内置批处理插入逻辑，并在健康检查中暴露最近一次写入时间与累计写入行数。
 
-## 📊 当前系统状态
+## 📊 状态验证
 
-### ✅ 已完成
-- Kafka摄入表配置已更新到本地环境 (192.168.0.3:9094)
-- VWAP分步计算架构实现 (方案2)
-- 21个表/视图成功创建和配置
-- 动态配置生成器已就绪
-
-### 🔧 配置验证
 ```sql
--- 查看Kafka表配置
-SELECT name, engine_full 
-FROM system.tables 
-WHERE database = 'trading' AND name LIKE '%_stg';
+-- 查看表结构（不再存在 *_stg 表）
+SHOW TABLES FROM trading;
 
--- 验证VWAP计算表
-SELECT count() FROM trading.market_bars_5m_vwap_intermediate;
+-- 检查最近数据
+SELECT symbol, timestamp, close
+FROM trading.market_bars_1m_core
+ORDER BY timestamp DESC
+LIMIT 10;
+
+SELECT strategy, symbol, timestamp, signal_strength
+FROM trading.signals_core
+ORDER BY timestamp DESC
+LIMIT 10;
 ```
 
-## 🚀 最佳实践
+## 🚀 部署流程（建议）
+1. `python init.py --env dev` 初始化 Kafka Topic 与 ClickHouse 表结构。
+2. `python scripts/start_services.py --env dev` 启动默认服务（已包含 `clickhouse_ingest` 与 `order_persistence`）。
+3. 通过 `http://localhost:8007/health`、`http://localhost:8006/health` 检查数据落地服务状态。
+4. 使用 Grafana/Prometheus 或 CLI 查询确认 `_core` 表持续有新数据写入。
 
-### 1. 配置管理
-- ✅ 使用环境变量而非硬编码
-- ✅ 不同环境使用不同配置文件
-- ✅ 敏感信息不提交到版本控制
-- ✅ 配置更改通过脚本自动化
-
-### 2. 部署流程
-```bash
-# 1. 选择环境并生成基础配置
-python init.py --env dev
-
-# 2. 生成 Kafka 表更新 SQL（可选）
-python infrastructure/clickhouse/generate_ddl.py
-
-# 3. 应用 DDL（通过 init.py 已执行；或将生成的 SQL 导入 ClickHouse）
-
-# 4. 验证 ClickHouse 连接
-python - <<'PY'
-import os, requests
-host = os.getenv('TRADING_CLICKHOUSE_HOST','localhost')
-port = os.getenv('TRADING_CLICKHOUSE_HTTP_PORT','8124')
-user = os.getenv('TRADING_CLICKHOUSE_USER','default')
-password = os.getenv('TRADING_CLICKHOUSE_PASSWORD','')
-url=f"http://{host}:{port}"
-r=requests.post(url,data='SELECT version()',auth=(user,password) if password else None, timeout=5)
-print('Status:', r.status_code, 'Body:', r.text[:60])
-PY
-```
-
-### 3. 故障排除
-```python
-# 检查配置（示例）
-from dotenv import load_dotenv
-import os
-load_dotenv()
-print('环境:', os.getenv('TRADING_ENV'))
-print('Kafka:', os.getenv('TRADING_KAFKA_BOOTSTRAP_SERVERS'))
-print('ClickHouse:', os.getenv('TRADING_CLICKHOUSE_HOST'))
-```
-
-## 🎯 技术架构优势
-
-### 灵活性
-- 支持多环境无缝切换
-- 配置与代码分离
-- 动态配置生成
-
-### 可维护性  
-- 统一配置管理
-- 自动化部署脚本
-- 版本控制友好
-
-### 安全性
-- 敏感信息环境变量管理
-- 生产配置隔离
-- 配置验证机制
+## 🔧 故障排查
+- 若 `/health` 返回 `warning`，查看日志目录 `logs/clickhouse_ingest_*.log` 定位失败原因。
+- 确认 Kafka Topic 有持续消息，可使用 `monitor_signals.py` 或 `monitor_system.py` 辅助验证。
+- 使用 `scripts/health_check.py` 运行全链路检查，确保 Kafka/ClickHouse/服务均可访问。
 
 ---
 
-**总结**: 通过动态配置管理，我们解决了硬编码IP地址的问题，实现了环境配置的灵活管理，为多环境部署奠定了基础。
+通过新的 Kafka Consumer 直写方案，我们彻底移除了 `_stg` KafkaEngine 表，降低了 ClickHouse 与 Kafka 的耦合度，并让数据落地流程完全可控、可观测、易扩展。

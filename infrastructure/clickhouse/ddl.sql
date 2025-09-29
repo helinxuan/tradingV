@@ -4,60 +4,8 @@
 -- 创建数据库
 CREATE DATABASE IF NOT EXISTS trading;
 
--- ========================================
--- 1. Kafka 摄入层 (_stg tables)
--- ========================================
-
--- 市场数据摄入表
-CREATE TABLE IF NOT EXISTS trading.market_bars_1m_stg (
-    raw String COMMENT '原始Kafka消息(JSONEachRow)'
-) ENGINE = Kafka()
-SETTINGS
-    kafka_broker_list = '${KAFKA_BOOTSTRAP_SERVERS}',
-    kafka_topic_list = 'trading.market_live.v1',
-    kafka_group_name = 'clickhouse_market',
-    kafka_format = 'JSONEachRow',
-    kafka_num_consumers = 2
-COMMENT 'Kafka摄入表：1分钟市场数据（实时行情）';
-
--- 信号数据摄入表
-CREATE TABLE IF NOT EXISTS trading.signals_stg (
-    raw String COMMENT '原始Kafka消息(JSONEachRow)'
-) ENGINE = Kafka()
-SETTINGS
-    kafka_broker_list = '${KAFKA_BOOTSTRAP_SERVERS}',
-    kafka_topic_list = 'signals.live.v1.all',
-    kafka_group_name = 'clickhouse_signals',
-    kafka_format = 'JSONEachRow',
-    kafka_num_consumers = 1
-COMMENT 'Kafka摄入表：交易信号数据（全量）';
-
--- 订单数据摄入表
-CREATE TABLE IF NOT EXISTS trading.orders_stg (
-    raw String COMMENT '原始Kafka消息(JSONEachRow)'
-) ENGINE = Kafka()
-SETTINGS
-    kafka_broker_list = '${KAFKA_BOOTSTRAP_SERVERS}',
-    kafka_topic_list = 'orders.unified.live.v1.core',
-    kafka_group_name = 'clickhouse_orders',
-    kafka_format = 'JSONEachRow',
-    kafka_num_consumers = 1
-COMMENT 'Kafka摄入表：统一订单（核心）';
-
--- 成交数据摄入表
-CREATE TABLE IF NOT EXISTS trading.fills_stg (
-    raw String COMMENT '原始Kafka消息(JSONEachRow)'
-) ENGINE = Kafka()
-SETTINGS
-    kafka_broker_list = '${KAFKA_BOOTSTRAP_SERVERS}',
-    kafka_topic_list = 'fills.live.v1.core',
-    kafka_group_name = 'clickhouse_fills',
-    kafka_format = 'JSONEachRow',
-    kafka_num_consumers = 1
-COMMENT 'Kafka摄入表：成交数据（核心）';
-
--- ========================================
--- 2. 核心存储层 (_core tables)
+--- ========================================
+--- 1. 核心存储层 (Kafka Consumer 直写)
 -- ========================================
 
 -- 分钟K线核心表
@@ -231,113 +179,12 @@ ORDER BY (env, account_id, timestamp)
 TTL timestamp + INTERVAL 90 DAY
 COMMENT '系统状态表 - 记录交易开关等系统状态';
 
--- ========================================
--- 3. 物化视图 (Materialized Views)
--- ========================================
-
--- 从 Kafka 到核心表的物化视图
-CREATE MATERIALIZED VIEW IF NOT EXISTS trading.market_bars_1m_mv TO trading.market_bars_1m_core AS
-SELECT
-    JSONExtractString(raw, 'payload.symbol') AS symbol,
-    parseDateTimeBestEffort(JSONExtractString(raw, 'payload.timestamp')) AS timestamp,
-    JSONExtractFloat(raw, 'payload.open') AS open,
-    JSONExtractFloat(raw, 'payload.high') AS high,
-    JSONExtractFloat(raw, 'payload.low') AS low,
-    JSONExtractFloat(raw, 'payload.close') AS close,
-    JSONExtractUInt(raw, 'payload.volume') AS volume,
-    JSONExtractFloat(raw, 'payload.vwap') AS vwap,
-    JSONExtractUInt(raw, 'payload.trades_count') AS trades_count,
-    JSONExtractString(raw, 'env') AS env,
-    JSONExtractString(raw, 'trace_id') AS trace_id,
-    now64(3) AS ingest_time
-FROM trading.market_bars_1m_stg
-WHERE JSONExtractString(raw, 'env') != 'replay' OR JSONExtractString(raw, 'is_replay') = '0';
-
--- 信号物化视图
-CREATE MATERIALIZED VIEW IF NOT EXISTS trading.signals_mv TO trading.signals_core AS
-SELECT
-    JSONExtractString(raw, 'payload.strategy') AS strategy,
-    JSONExtractString(raw, 'payload.symbol') AS symbol,
-    parseDateTimeBestEffort(JSONExtractString(raw, 'payload.timestamp')) AS timestamp,
-    JSONExtractString(raw, 'payload.signal_type') AS signal_type,
-    JSONExtractFloat(raw, 'payload.signal_strength') AS signal_strength,
-    JSONExtractFloat(raw, 'payload.target_position') AS target_position,
-    JSONExtractString(raw, 'payload.model_version') AS model_version,
-    JSONExtractRaw(raw, 'payload.features') AS features,
-    JSONExtractRaw(raw, 'payload.scores') AS scores,
-    JSONExtractString(raw, 'trace_id') AS trace_id,
-    JSONExtractString(raw, 'env') AS env,
-    now64(3) AS ingest_time
-FROM trading.signals_stg;
-
--- 订单物化视图
-CREATE MATERIALIZED VIEW IF NOT EXISTS trading.orders_unified_mv TO trading.orders_unified_core AS
-WITH
-    parseDateTime64BestEffortOrNull(JSONExtractString(raw, 'payload.create_time'), 3) AS payload_create_time,
-    parseDateTime64BestEffortOrNull(JSONExtractString(raw, 'payload.update_time'), 3) AS payload_update_time,
-    parseDateTime64BestEffortOrNull(JSONExtractString(raw, 'event_time'), 3) AS envelope_event_time
-SELECT
-    coalesce(JSONExtractString(raw, 'payload.client_oid'), '') AS client_oid,
-    coalesce(JSONExtractString(raw, 'payload.broker_oid'), '') AS broker_oid,
-    coalesce(JSONExtractString(raw, 'payload.symbol'), '') AS symbol,
-    lowerUTF8(coalesce(JSONExtractString(raw, 'payload.side'), '')) AS side,
-    lowerUTF8(coalesce(JSONExtractString(raw, 'payload.order_type'), '')) AS order_type,
-    toUInt32(ifNull(JSONExtractUInt(raw, 'payload.quantity'), 0)) AS quantity,
-    toDecimal32(ifNull(JSONExtractFloat(raw, 'payload.price'), 0.0), 2) AS price,
-    lowerUTF8(coalesce(JSONExtractString(raw, 'payload.status'), 'pending')) AS status,
-    coalesce(JSONExtractString(raw, 'payload.strategy'), 'default') AS strategy,
-    coalesce(JSONExtractString(raw, 'payload.signal_id'), '') AS signal_id,
-    coalesce(JSONExtractString(raw, 'payload.account_id'), '') AS account_id,
-    coalesce(JSONExtractString(raw, 'payload.user_id'), '') AS user_id,
-    coalesce(payload_create_time, envelope_event_time, now64(3)) AS create_time,
-    coalesce(payload_update_time, payload_create_time, envelope_event_time, now64(3)) AS update_time,
-    coalesce(JSONExtractString(raw, 'env'), '') AS env,
-    coalesce(JSONExtractString(raw, 'trace_id'), '') AS trace_id
-FROM trading.orders_stg
-WHERE
-    coalesce(JSONExtractString(raw, 'payload.client_oid'), '') != ''
-    AND ifNull(JSONExtractBool(raw, 'is_replay'), 0) = 0;
-
--- 成交物化视图
-CREATE MATERIALIZED VIEW IF NOT EXISTS trading.fills_mv TO trading.fills_core AS
-WITH
-    parseDateTime64BestEffortOrNull(JSONExtractString(raw, 'payload.fill_time'), 3) AS payload_fill_time,
-    parseDateTime64BestEffortOrNull(JSONExtractString(raw, 'event_time'), 3) AS envelope_event_time,
-    coalesce(
-        JSONExtractString(raw, 'payload.fill_id'),
-        concat(
-            'fill_',
-            coalesce(JSONExtractString(raw, 'payload.client_oid'), ''),
-            '_',
-            formatDateTime(coalesce(payload_fill_time, envelope_event_time, now64(3)), '%Y%m%d%H%M%S%f')
-        )
-    ) AS computed_fill_id
-SELECT
-    computed_fill_id AS fill_id,
-    coalesce(JSONExtractString(raw, 'payload.client_oid'), '') AS client_oid,
-    coalesce(JSONExtractString(raw, 'payload.broker_oid'), '') AS broker_oid,
-    coalesce(JSONExtractString(raw, 'payload.symbol'), '') AS symbol,
-    lowerUTF8(coalesce(JSONExtractString(raw, 'payload.side'), '')) AS side,
-    toDecimal32(ifNull(JSONExtractFloat(raw, 'payload.fill_price'), 0.0), 2) AS fill_price,
-    toUInt32(ifNull(JSONExtractUInt(raw, 'payload.fill_quantity'), 0)) AS fill_quantity,
-    toDecimal32(ifNull(JSONExtractFloat(raw, 'payload.commission'), 0.0), 4) AS commission,
-    coalesce(payload_fill_time, envelope_event_time, now64(3)) AS fill_time,
-    coalesce(JSONExtractString(raw, 'payload.strategy'), 'default') AS strategy,
-    coalesce(JSONExtractString(raw, 'payload.account_id'), '') AS account_id,
-    coalesce(JSONExtractString(raw, 'payload.user_id'), '') AS user_id,
-    coalesce(JSONExtractString(raw, 'env'), '') AS env,
-    coalesce(JSONExtractString(raw, 'trace_id'), '') AS trace_id
-FROM trading.fills_stg
-WHERE
-    coalesce(JSONExtractString(raw, 'payload.client_oid'), '') != ''
-    AND ifNull(JSONExtractBool(raw, 'is_replay'), 0) = 0;
-
--- ========================================
--- 4. 聚合表 (Aggregation Tables)
+--- ========================================
+--- 2. 聚合表 (Aggregation Tables)
 -- ========================================
 
 -- ========================================
--- 4.1 VWAP分步计算中间表 (方案2)
+-- 2.1 VWAP分步计算中间表 (方案2)
 -- ========================================
 
 -- 5分钟VWAP中间计算表
@@ -401,7 +248,7 @@ ORDER BY (symbol, date)
 COMMENT '日线聚合';
 
 -- ========================================
--- 5. 索引优化
+-- 3. 索引优化
 -- ========================================
 
 -- 为常用查询添加跳数索引
@@ -410,7 +257,7 @@ ALTER TABLE trading.signals_core ADD INDEX IF NOT EXISTS idx_strategy_bloom (str
 ALTER TABLE trading.orders_unified_core ADD INDEX IF NOT EXISTS idx_status_set (status) TYPE set(10) GRANULARITY 4;
 
 -- ========================================
--- 6. 字典表 (Dictionaries)
+-- 4. 字典表 (Dictionaries)
 -- ========================================
 
 -- 股票信息字典
@@ -428,7 +275,7 @@ LAYOUT(FLAT())
 LIFETIME(MIN 3600 MAX 7200);
 
 -- ========================================
--- 7. 权限和配置
+-- 5. 权限和配置
 -- ========================================
 
 -- 创建只读用户（用于查询）
@@ -440,7 +287,7 @@ LIFETIME(MIN 3600 MAX 7200);
 -- GRANT INSERT, SELECT ON *.* TO writer;
 
 -- ========================================
--- 8. VWAP分步计算物化视图 (方案2 - 简化版)
+-- 6. VWAP分步计算物化视图 (方案2 - 简化版)
 -- ========================================
 
 -- 第一步：只计算VWAP中间值，不做其他聚合

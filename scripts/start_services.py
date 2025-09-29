@@ -90,10 +90,11 @@ class ServiceManager:
             # dev 环境：启动开发调试所需的核心服务
             return [
                 "clock",
-                "mock_data", 
+                "mock_data",
                 "qlib_online",
                 "decision_engine",
                 "execution_adapter",  # 自动选择 mock 适配器
+                "clickhouse_ingest",
                 "order_persistence",
                 "quant_trading_metrics"
             ]
@@ -102,8 +103,9 @@ class ServiceManager:
             return [
                 "clock",
                 "qlib_online",
-                "decision_engine", 
+                "decision_engine",
                 "execution_adapter",  # 自动选择 tiger 适配器
+                "clickhouse_ingest",
                 "order_persistence",
                 "quant_trading_metrics"
             ]
@@ -114,6 +116,7 @@ class ServiceManager:
                 "qlib_online",
                 "decision_engine",
                 "execution_adapter",  # 自动选择 tiger 适配器
+                "clickhouse_ingest",
                 "order_persistence",
                 "quant_trading_metrics"
             ]
@@ -197,6 +200,16 @@ class ServiceManager:
                 health_check_interval=3.0,
                 priority=6,
                 health_check_endpoint="http://localhost:8006/health"
+            ),
+            "clickhouse_ingest": ServiceConfig(
+                name="ClickHouse Ingest Service",
+                module_path="services.data.clickhouse_ingest_service",
+                port=8007,
+                dependencies=[],
+                startup_timeout=90,
+                health_check_interval=3.0,
+                priority=6,
+                health_check_endpoint="http://localhost:8007/health"
             ),
             "quant_trading_metrics": ServiceConfig(
                 name="Quant Trading Metrics Service",

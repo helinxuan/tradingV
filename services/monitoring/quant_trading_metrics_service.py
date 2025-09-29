@@ -153,6 +153,7 @@ class QuantTradingMetricsService:
         self.symbol_activity = defaultdict(lambda: defaultdict(int))
 
         # Prometheus 累计状态
+        self._signal_counter_totals: Dict[Tuple[str, str, str, str, str], int] = defaultdict(int)
         self._order_counter_totals: Dict[Tuple[str, str, str, str, str, str], int] = defaultdict(int)
         self._fill_counter_totals: Dict[Tuple[str, str, str, str], int] = defaultdict(int)
         self._risk_counter_totals: Dict[Tuple[str, str, str, str], int] = defaultdict(int)
@@ -164,6 +165,7 @@ class QuantTradingMetricsService:
         self.order_buffer = deque(maxlen=1000)
         self.fill_buffer = deque(maxlen=1000)
         self.performance_buffer = deque(maxlen=100)
+        self._latest_signal_timestamp: Optional[datetime] = None
 
         # 服务健康检查
         self.service_health = {}
@@ -477,6 +479,9 @@ class QuantTradingMetricsService:
                         model=model_name
                     ).inc()
 
+                    labels = (self.env, symbol, strategy, signal_type, model_name)
+                    self._signal_counter_totals[labels] += 1
+
                     # 设置事件创建时间（epoch秒）
                     try:
                         event_epoch = (
@@ -556,13 +561,19 @@ class QuantTradingMetricsService:
                     if signal_timestamp:
                         try:
                             if isinstance(signal_timestamp, str):
-                                signal_time = datetime.fromisoformat(signal_timestamp.replace('Z', '+00:00')).replace(tzinfo=None)
-                            else:
+                                dt = datetime.fromisoformat(signal_timestamp.replace('Z', '+00:00'))
+                                signal_time = dt.replace(tzinfo=None)
+                            elif isinstance(signal_timestamp, (int, float)):
                                 signal_time = datetime.fromtimestamp(signal_timestamp)
+                            elif isinstance(signal_timestamp, datetime):
+                                dt_val = signal_timestamp
+                                signal_time = dt_val.replace(tzinfo=None)
+                            else:
+                                signal_time = datetime.utcnow()
                         except Exception:
-                            signal_time = datetime.now()  # 解析失败时使用当前时间
+                            signal_time = datetime.utcnow()
                     else:
-                        signal_time = datetime.now()  # 没有时间戳时使用当前时间
+                        signal_time = datetime.utcnow()
                         
                     signal_record = {
                         'symbol': symbol,
@@ -574,6 +585,7 @@ class QuantTradingMetricsService:
                         'signal_type': signal_type
                     }
                     self.signal_buffer.append(signal_record)
+                    self._latest_signal_timestamp = signal_time
                     
                     # 更新策略统计
                     strategy_stats = self.strategy_metrics[strategy]
@@ -1143,6 +1155,7 @@ class QuantTradingMetricsService:
         try:
             logger.info("加载初始状态数据")
             await asyncio.to_thread(self._refresh_persisted_metrics)
+            await asyncio.to_thread(self._load_historical_signals)
             logger.info("初始状态数据加载完成")
         except Exception as e:
             logger.error("加载初始状态失败", error=str(e))
@@ -1160,6 +1173,179 @@ class QuantTradingMetricsService:
         if not self.ch_client:
             return
         await asyncio.to_thread(self._refresh_persisted_metrics)
+
+    def _load_historical_signals(self) -> None:
+        if not self.ch_client:
+            return
+
+        env = self.env
+
+        # 聚合历史信号数量
+        try:
+            aggregate_rows = self.ch_client.execute(
+                """
+                SELECT
+                    symbol,
+                    strategy,
+                    signal_type,
+                    coalesce(model_version, 'unknown') AS model,
+                    count() AS cnt
+                FROM trading.signals_core
+                WHERE env = %(env)s
+                GROUP BY symbol, strategy, signal_type, model
+                """,
+                {"env": env},
+            )
+        except Exception as exc:  # pragma: no cover - defensive logging
+            logger.warning("查询历史信号累计失败", error=str(exc))
+            aggregate_rows = []
+
+        for symbol, strategy, signal_type, model, count in aggregate_rows:
+            symbol_label = self._label_value(symbol)
+            strategy_label = self._label_value(strategy, default="default")
+            signal_type_label = self._label_value(signal_type, default="unknown")
+            model_label = self._label_value(model, default="unknown")
+
+            labels = (env, symbol_label, strategy_label, signal_type_label, model_label)
+            recorded = self._signal_counter_totals.get(labels, 0)
+            if count > recorded:
+                self.signals_total.labels(
+                    env=labels[0],
+                    symbol=labels[1],
+                    strategy=labels[2],
+                    signal_type=labels[3],
+                    model=labels[4],
+                ).inc(count - recorded)
+                self._signal_counter_totals[labels] = count
+
+        # 加载最近信号明细用于仪表盘补偿
+        try:
+            detail_rows = self.ch_client.execute(
+                """
+                SELECT
+                    symbol,
+                    strategy,
+                    timestamp,
+                    signal_type,
+                    signal_strength,
+                    target_position,
+                    coalesce(model_version, 'unknown') AS model,
+                    scores,
+                    trace_id
+                FROM trading.signals_core
+                WHERE env = %(env)s
+                ORDER BY timestamp DESC
+                LIMIT 1000
+                """,
+                {"env": env},
+            )
+        except Exception as exc:  # pragma: no cover - defensive logging
+            logger.warning("加载历史信号明细失败", error=str(exc))
+            detail_rows = []
+
+        for row in reversed(detail_rows):  # 从旧到新重放，保持时间顺序
+            (
+                symbol,
+                strategy,
+                ts,
+                signal_type,
+                signal_strength,
+                target_position,
+                model,
+                scores_json,
+                trace_id,
+            ) = row
+
+            symbol_label = self._label_value(symbol)
+            strategy_label = self._label_value(strategy, default="default")
+            signal_type_label = self._label_value(signal_type, default="unknown")
+            model_label = self._label_value(model, default="unknown")
+
+            score_value: Optional[float] = None
+            if scores_json:
+                try:
+                    scores_obj = json.loads(scores_json)
+                    if isinstance(scores_obj, dict) and "score" in scores_obj:
+                        score_value = scores_obj["score"]
+                except Exception:
+                    score_value = None
+            if score_value is None and isinstance(signal_strength, (int, float)):
+                score_value = float(signal_strength)
+
+            try:
+                signal_strength_value = float(signal_strength) if signal_strength is not None else 0.0
+            except Exception:
+                signal_strength_value = 0.0
+            try:
+                target_position_value = float(target_position) if target_position is not None else 0.0
+            except Exception:
+                target_position_value = 0.0
+            score_str = f"{(score_value or 0.0):.4f}"
+            strength_str = f"{signal_strength_value:.4f}"
+            target_position_str = f"{target_position_value:.4f}"
+
+            try:
+                if isinstance(ts, datetime):
+                    event_dt = ts if ts.tzinfo else ts.replace(tzinfo=timezone.utc)
+                elif isinstance(ts, str) and ts:
+                    text = ts.strip().replace("Z", "+00:00")
+                    event_dt = datetime.fromisoformat(text)
+                    if event_dt.tzinfo is None:
+                        event_dt = event_dt.replace(tzinfo=timezone.utc)
+                else:
+                    event_dt = datetime.now(timezone.utc)
+            except Exception:
+                event_dt = datetime.now(timezone.utc)
+
+            event_ms = int(event_dt.timestamp() * 1000)
+
+            self.signals_event_time.labels(
+                env=env,
+                symbol=symbol_label,
+                strategy=strategy_label,
+                signal_type=signal_type_label,
+                model=model_label,
+                score=score_str,
+                signal_strength=strength_str,
+                target_position=target_position_str,
+                trace_id=self._label_value(trace_id, default="unknown"),
+            ).set(event_ms)
+
+            if isinstance(score_value, (int, float)):
+                try:
+                    score_float = float(score_value)
+                    self.signal_scores.labels(
+                        env=env,
+                        symbol=symbol_label,
+                        strategy=strategy_label,
+                        model=model_label,
+                    ).observe(score_float)
+                except Exception:
+                    pass
+
+            try:
+                self.signal_strength.labels(
+                    env=env,
+                    symbol=symbol_label,
+                    strategy=strategy_label,
+                ).observe(signal_strength_value)
+            except Exception:
+                pass
+
+            naive_dt = event_dt.replace(tzinfo=None)
+            signal_record = {
+                "symbol": symbol_label,
+                "strategy": strategy_label,
+                "trace_id": self._label_value(trace_id, default="unknown"),
+                "timestamp": naive_dt,
+                "score": score_value or 0.0,
+                "strength": signal_strength_value,
+                "signal_type": signal_type_label,
+            }
+            self.signal_buffer.append(signal_record)
+            self._latest_signal_timestamp = max(
+                self._latest_signal_timestamp or naive_dt, naive_dt
+            )
 
     def _refresh_persisted_metrics(self) -> None:
         """从 ClickHouse 查询最新订单/成交/持仓快照并更新指标"""

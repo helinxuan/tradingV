@@ -158,6 +158,7 @@ class QuantTradingMetricsService:
         self._fill_counter_totals: Dict[Tuple[str, str, str, str], int] = defaultdict(int)
         self._risk_counter_totals: Dict[Tuple[str, str, str, str], int] = defaultdict(int)
         self._position_gauge_labels: Set[Tuple[str, str, str, str]] = set()
+        self._position_detail_labels: Set[Tuple[str, str, str, str, str]] = set()
         self._pnl_labels: Set[Tuple[str, str, str]] = set()
 
         # 时间序列数据
@@ -373,6 +374,12 @@ class QuantTradingMetricsService:
             'quant_position_sizes',
             'Current position sizes',
             ['env', 'strategy', 'symbol', 'side']
+        )
+
+        self.position_details = Gauge(
+            'quant_position_details',
+            'Detailed metrics for active positions grouped by field',
+            ['env', 'strategy', 'symbol', 'side', 'metric']
         )
         
         # === 系统健康指标 ===
@@ -1059,6 +1066,8 @@ class QuantTradingMetricsService:
                     symbol = payload.get('symbol', 'unknown')
                     strategy = payload.get('strategy', 'default')
                     quantity = float(payload.get('quantity', 0.0))
+                    avg_cost = float(payload.get('avg_cost', 0.0))
+                    market_value = float(payload.get('market_value', 0.0))
                     unrealized_pnl = float(payload.get('unrealized_pnl', 0.0))
                     realized_pnl = float(payload.get('realized_pnl', 0.0))
                     
@@ -1085,7 +1094,36 @@ class QuantTradingMetricsService:
                             symbol=symbol,
                             side="short"
                         ).set(0)
-                    
+
+                    metrics_map = {
+                        'quantity': abs(quantity),
+                        'avg_cost': abs(avg_cost),
+                        'market_value': abs(market_value),
+                        'unrealized_pnl': unrealized_pnl,
+                        'realized_pnl': realized_pnl,
+                        'total_pnl': unrealized_pnl + realized_pnl,
+                    }
+
+                    for metric_name, metric_value in metrics_map.items():
+                        self.position_details.labels(
+                            env=self.env,
+                            strategy=strategy,
+                            symbol=symbol,
+                            side=side,
+                            metric=metric_name
+                        ).set(metric_value)
+
+                    if quantity == 0:
+                        for metric_name in metrics_map.keys():
+                            for metric_side in ("long", "short"):
+                                self.position_details.labels(
+                                    env=self.env,
+                                    strategy=strategy,
+                                    symbol=symbol,
+                                    side=metric_side,
+                                    metric=metric_name
+                                ).set(0)
+
                     # 更新PnL指标
                     total_pnl = unrealized_pnl + realized_pnl
                     self.realtime_pnl.labels(
@@ -1094,11 +1132,17 @@ class QuantTradingMetricsService:
                         symbol=symbol
                     ).set(total_pnl)
                     
-                    logger.debug("持仓指标已更新", 
-                               symbol=symbol, 
-                               strategy=strategy, 
-                               quantity=quantity, 
-                               pnl=total_pnl)
+                    logger.debug(
+                        "持仓指标已更新",
+                        symbol=symbol,
+                        strategy=strategy,
+                        quantity=quantity,
+                        avg_cost=avg_cost,
+                        market_value=market_value,
+                        unrealized_pnl=unrealized_pnl,
+                        realized_pnl=realized_pnl,
+                        total_pnl=total_pnl,
+                    )
                     
                 except Exception as e:
                     logger.error("处理持仓消息时出错", error=str(e))
@@ -1513,11 +1557,12 @@ class QuantTradingMetricsService:
 
         active_labels: Set[Tuple[str, str, str, str]] = set()
         active_pnl_labels: Set[Tuple[str, str, str]] = set()
+        active_detail_labels: Set[Tuple[str, str, str, str, str]] = set()
         if latest_position_ts:
             try:
                 position_rows = self.ch_client.execute(
                     """
-                    SELECT symbol, strategy, quantity, unrealized_pnl, realized_pnl
+                    SELECT symbol, strategy, quantity, avg_cost, market_value, unrealized_pnl, realized_pnl
                     FROM trading.positions_snapshot
                     WHERE env = %(env)s AND account_id = %(account_id)s AND timestamp = %(ts)s
                     """,
@@ -1527,7 +1572,7 @@ class QuantTradingMetricsService:
                 logger.warning("查询持仓快照失败", error=str(exc))
                 position_rows = []
 
-            for symbol, strategy, quantity, unrealized_pnl, realized_pnl in position_rows:
+            for symbol, strategy, quantity, avg_cost, market_value, unrealized_pnl, realized_pnl in position_rows:
                 symbol_label = self._label_value(symbol)
                 strategy_label = self._label_value(strategy, default="default")
                 qty = float(quantity or 0.0)
@@ -1540,7 +1585,27 @@ class QuantTradingMetricsService:
                         symbol=symbol_label,
                         side=side_label,
                     ).set(abs(qty))
-                pnl_value = float(unrealized_pnl or 0.0) + float(realized_pnl or 0.0)
+                metrics_map = {
+                    'quantity': abs(qty),
+                    'avg_cost': abs(float(avg_cost or 0.0)),
+                    'market_value': abs(float(market_value or 0.0)),
+                    'unrealized_pnl': float(unrealized_pnl or 0.0),
+                    'realized_pnl': float(realized_pnl or 0.0),
+                }
+                total_pnl_value = metrics_map['unrealized_pnl'] + metrics_map['realized_pnl']
+                metrics_map['total_pnl'] = total_pnl_value
+
+                for metric_name, metric_value in metrics_map.items():
+                    active_detail_labels.add((env, strategy_label, symbol_label, side_label, metric_name))
+                    self.position_details.labels(
+                        env=env,
+                        strategy=strategy_label,
+                        symbol=symbol_label,
+                        side=side_label,
+                        metric=metric_name,
+                    ).set(metric_value)
+
+                pnl_value = total_pnl_value
                 self.realtime_pnl.labels(
                     env=env,
                     strategy=strategy_label,
@@ -1558,6 +1623,18 @@ class QuantTradingMetricsService:
                 side=side_label,
             ).set(0)
         self._position_gauge_labels = active_labels
+
+        stale_detail_labels = self._position_detail_labels - active_detail_labels
+        for label in stale_detail_labels:
+            env_label, strategy_label, symbol_label, side_label, metric_name = label
+            self.position_details.labels(
+                env=env_label,
+                strategy=strategy_label,
+                symbol=symbol_label,
+                side=side_label,
+                metric=metric_name,
+            ).set(0)
+        self._position_detail_labels = active_detail_labels
 
         stale_pnl_labels = self._pnl_labels - active_pnl_labels
         for label in stale_pnl_labels:

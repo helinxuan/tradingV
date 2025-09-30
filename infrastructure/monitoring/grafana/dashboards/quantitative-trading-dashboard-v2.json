@@ -1530,6 +1530,126 @@
                 "value": 2
               }
             ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "💰 平均成本"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 140
+              },
+              {
+                "id": "custom.align",
+                "value": "right"
+              },
+              {
+                "id": "decimals",
+                "value": 2
+              },
+              {
+                "id": "unit",
+                "value": "currencyCNY"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "💵 市值"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 150
+              },
+              {
+                "id": "custom.align",
+                "value": "right"
+              },
+              {
+                "id": "decimals",
+                "value": 2
+              },
+              {
+                "id": "unit",
+                "value": "currencyCNY"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "📈 未实现盈亏"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 150
+              },
+              {
+                "id": "custom.align",
+                "value": "right"
+              },
+              {
+                "id": "decimals",
+                "value": 2
+              },
+              {
+                "id": "unit",
+                "value": "currencyCNY"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "✅ 已实现盈亏"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 150
+              },
+              {
+                "id": "custom.align",
+                "value": "right"
+              },
+              {
+                "id": "decimals",
+                "value": 2
+              },
+              {
+                "id": "unit",
+                "value": "currencyCNY"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "💹 总盈亏"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 150
+              },
+              {
+                "id": "custom.align",
+                "value": "right"
+              },
+              {
+                "id": "decimals",
+                "value": 2
+              },
+              {
+                "id": "unit",
+                "value": "currencyCNY"
+              }
+            ]
           }
         ]
       },
@@ -1565,16 +1685,48 @@
             "type": "prometheus"
           },
           "editorMode": "code",
-          "expr": "quant_position_sizes{env=\"$env\", strategy=~\"$strategy\"}",
+          "expr": "quant_position_details{env=\"$env\", strategy=~\"$strategy\"}",
           "format": "table",
           "instant": true,
-          "legendFormat": "{{strategy}} {{symbol}} {{side}}",
+          "legendFormat": "{{strategy}} {{symbol}} {{side}} {{metric}}",
           "range": false,
           "refId": "A"
         }
       ],
       "title": "🧾 实时持仓明细",
       "transformations": [
+        {
+          "id": "filterFieldsByName",
+          "options": {
+            "include": {
+              "names": [
+                "strategy",
+                "symbol",
+                "side",
+                "metric",
+                "Value"
+              ]
+            }
+          }
+        },
+        {
+          "id": "pivot",
+          "options": {
+            "columns": [
+              "metric"
+            ],
+            "fillMode": "value",
+            "rows": [
+              "strategy",
+              "symbol",
+              "side"
+            ],
+            "value": 0,
+            "values": [
+              "Value"
+            ]
+          }
+        },
         {
           "id": "organize",
           "options": {
@@ -1583,19 +1735,30 @@
               "__name__": true,
               "env": true,
               "instance": true,
-              "job": true
+              "job": true,
+              "metric": true
             },
             "indexByName": {
-              "Value": 3,
-              "side": 2,
               "strategy": 0,
-              "symbol": 1
+              "symbol": 1,
+              "side": 2,
+              "quantity": 3,
+              "avg_cost": 4,
+              "market_value": 5,
+              "unrealized_pnl": 6,
+              "realized_pnl": 7,
+              "total_pnl": 8
             },
             "renameByName": {
-              "Value": "📦 持仓数量",
-              "side": "📈 方向",
               "strategy": "📌 策略",
-              "symbol": "📊 标的"
+              "symbol": "📊 标的",
+              "side": "📈 方向",
+              "quantity": "📦 持仓数量",
+              "avg_cost": "💰 平均成本",
+              "market_value": "💵 市值",
+              "unrealized_pnl": "📈 未实现盈亏",
+              "realized_pnl": "✅ 已实现盈亏",
+              "total_pnl": "💹 总盈亏"
             }
           }
         }

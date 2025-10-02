@@ -92,6 +92,12 @@ class Position:
         self.realized_pnl += realized_pnl
         return realized_pnl
 
+    @property
+    def total_pnl(self) -> float:
+        """Return the combined realized + unrealized PnL for the position."""
+
+        return float(self.realized_pnl + self.unrealized_pnl)
+
     def snapshot(
         self,
         *,
@@ -110,6 +116,7 @@ class Position:
             "market_value": float(self.market_value),
             "unrealized_pnl": float(self.unrealized_pnl),
             "realized_pnl": float(self.realized_pnl),
+            "total_pnl": float(self.total_pnl),
             "strategy": strategy or self.strategy or "default",
             "account_id": self.account_id,
             "user_id": self.user_id,

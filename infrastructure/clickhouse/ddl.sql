@@ -106,6 +106,7 @@ CREATE TABLE IF NOT EXISTS trading.positions_snapshot (
     market_value Decimal(12, 2) COMMENT '市值',
     unrealized_pnl Decimal(12, 2) COMMENT '未实现盈亏',
     realized_pnl Decimal(12, 2) COMMENT '已实现盈亏',
+    total_pnl Decimal(12, 2) COMMENT '总盈亏',
     strategy String COMMENT '策略名称',
     account_id String COMMENT '账户ID',
     user_id String COMMENT '用户ID',

@@ -1562,7 +1562,7 @@ class QuantTradingMetricsService:
             try:
                 position_rows = self.ch_client.execute(
                     """
-                    SELECT symbol, strategy, quantity, avg_cost, market_value, unrealized_pnl, realized_pnl
+                    SELECT symbol, strategy, quantity, avg_cost, market_value, unrealized_pnl, realized_pnl, total_pnl
                     FROM trading.positions_snapshot
                     WHERE env = %(env)s AND account_id = %(account_id)s AND timestamp = %(ts)s
                     """,
@@ -1572,7 +1572,16 @@ class QuantTradingMetricsService:
                 logger.warning("查询持仓快照失败", error=str(exc))
                 position_rows = []
 
-            for symbol, strategy, quantity, avg_cost, market_value, unrealized_pnl, realized_pnl in position_rows:
+            for (
+                symbol,
+                strategy,
+                quantity,
+                avg_cost,
+                market_value,
+                unrealized_pnl,
+                realized_pnl,
+                total_pnl,
+            ) in position_rows:
                 symbol_label = self._label_value(symbol)
                 strategy_label = self._label_value(strategy, default="default")
                 qty = float(quantity or 0.0)
@@ -1592,7 +1601,10 @@ class QuantTradingMetricsService:
                     'unrealized_pnl': float(unrealized_pnl or 0.0),
                     'realized_pnl': float(realized_pnl or 0.0),
                 }
-                total_pnl_value = metrics_map['unrealized_pnl'] + metrics_map['realized_pnl']
+                total_pnl_value = total_pnl
+                if total_pnl_value is None:
+                    total_pnl_value = metrics_map['unrealized_pnl'] + metrics_map['realized_pnl']
+                total_pnl_value = float(total_pnl_value or 0.0)
                 metrics_map['total_pnl'] = total_pnl_value
 
                 for metric_name, metric_value in metrics_map.items():

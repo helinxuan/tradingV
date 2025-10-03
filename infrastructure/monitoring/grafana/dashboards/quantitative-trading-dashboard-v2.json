@@ -847,7 +847,7 @@
         ]
       },
       "gridPos": {
-        "h": 9,
+        "h": 12,
         "w": 12,
         "x": 0,
         "y": 19
@@ -911,6 +911,318 @@
               "symbol": "📊 标的",
               "target_position": "🎯 目标仓位",
               "trace_id": "🎯 追踪ID"
+            }
+          }
+        }
+      ],
+      "type": "table"
+    },
+    {
+      "datasource": {
+        "type": "prometheus"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto",
+            "cellOptions": {
+              "type": "auto"
+            },
+            "inspect": false
+          },
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "unit": "none"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "📌 策略"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 110
+              },
+              {
+                "id": "custom.align",
+                "value": "center"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "📊 标的"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 110
+              },
+              {
+                "id": "custom.align",
+                "value": "center"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "📈 方向"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 90
+              },
+              {
+                "id": "custom.align",
+                "value": "center"
+              },
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "options": {
+                      "long": {
+                        "text": "多头"
+                      },
+                      "short": {
+                        "text": "空头"
+                      }
+                    },
+                    "type": "value"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "📦 持仓数量"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 140
+              },
+              {
+                "id": "custom.align",
+                "value": "right"
+              },
+              {
+                "id": "decimals",
+                "value": 2
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "💰 平均成本"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 140
+              },
+              {
+                "id": "custom.align",
+                "value": "right"
+              },
+              {
+                "id": "decimals",
+                "value": 2
+              },
+              {
+                "id": "unit",
+                "value": "currencyCNY"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "💵 市值"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 150
+              },
+              {
+                "id": "custom.align",
+                "value": "right"
+              },
+              {
+                "id": "decimals",
+                "value": 2
+              },
+              {
+                "id": "unit",
+                "value": "currencyCNY"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "📈 未实现盈亏"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 150
+              },
+              {
+                "id": "custom.align",
+                "value": "right"
+              },
+              {
+                "id": "decimals",
+                "value": 2
+              },
+              {
+                "id": "unit",
+                "value": "currencyCNY"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "✅ 已实现盈亏"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 150
+              },
+              {
+                "id": "custom.align",
+                "value": "right"
+              },
+              {
+                "id": "decimals",
+                "value": 2
+              },
+              {
+                "id": "unit",
+                "value": "currencyCNY"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "💹 总盈亏"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 150
+              },
+              {
+                "id": "custom.align",
+                "value": "right"
+              },
+              {
+                "id": "decimals",
+                "value": 2
+              },
+              {
+                "id": "unit",
+                "value": "currencyCNY"
+              }
+            ]
+          }
+        ]
+      },
+      "gridPos": {
+        "h": 12,
+        "w": 12,
+        "x": 12,
+        "y": 19
+      },
+      "id": 25,
+      "options": {
+        "cellHeight": "sm",
+        "footer": {
+          "countRows": false,
+          "fields": "",
+          "reducer": [
+            "sum"
+          ],
+          "show": false
+        },
+        "showHeader": true,
+        "sortBy": [
+          {
+            "desc": true,
+            "displayName": "📦 持仓数量"
+          }
+        ]
+      },
+      "pluginVersion": "11.2.0",
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "quant_position_details{env=\"$env\", strategy=~\"$strategy\"}",
+          "format": "table",
+          "instant": true,
+          "legendFormat": "{{strategy}} {{symbol}} {{side}} {{metric}}",
+          "range": false,
+          "refId": "A"
+        }
+      ],
+      "title": "🧾 实时持仓明细",
+      "transformations": [
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true,
+              "Value": true,
+              "__name__": true,
+              "env": true,
+              "instance": true,
+              "job": true
+            },
+            "indexByName": {
+              "avg_cost": 4,
+              "market_value": 5,
+              "quantity": 3,
+              "realized_pnl": 7,
+              "side": 2,
+              "strategy": 0,
+              "symbol": 1,
+              "total_pnl": 8,
+              "unrealized_pnl": 6
+            },
+            "renameByName": {
+              "avg_cost": "💰 平均成本",
+              "market_value": "💵 市值",
+              "quantity": "📦 持仓数量",
+              "realized_pnl": "✅ 已实现盈亏",
+              "side": "📈 方向",
+              "strategy": "📌 策略",
+              "symbol": "📊 标的",
+              "total_pnl": "💹 总盈亏",
+              "unrealized_pnl": "📈 未实现盈亏"
             }
           }
         }
@@ -1097,10 +1409,10 @@
         ]
       },
       "gridPos": {
-        "h": 9,
+        "h": 12,
         "w": 12,
-        "x": 12,
-        "y": 19
+        "x": 0,
+        "y": 31
       },
       "id": 16,
       "options": {
@@ -1349,10 +1661,10 @@
         ]
       },
       "gridPos": {
-        "h": 9,
-        "w": 24,
-        "x": 0,
-        "y": 28
+        "h": 12,
+        "w": 12,
+        "x": 12,
+        "y": 31
       },
       "id": 17,
       "options": {
@@ -1420,350 +1732,6 @@
         }
       ],
       "type": "table"
-    },
-    {
-      "datasource": {
-        "type": "prometheus"
-      },
-      "fieldConfig": {
-        "defaults": {
-          "custom": {
-            "align": "auto",
-            "cellOptions": {
-              "type": "auto"
-            },
-            "inspect": false
-          },
-          "mappings": [],
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "green",
-                "value": null
-              }
-            ]
-          },
-          "unit": "none"
-        },
-        "overrides": [
-          {
-            "matcher": {
-              "id": "byName",
-              "options": "📌 策略"
-            },
-            "properties": [
-              {
-                "id": "custom.width",
-                "value": 110
-              },
-              {
-                "id": "custom.align",
-                "value": "center"
-              }
-            ]
-          },
-          {
-            "matcher": {
-              "id": "byName",
-              "options": "📊 标的"
-            },
-            "properties": [
-              {
-                "id": "custom.width",
-                "value": 110
-              },
-              {
-                "id": "custom.align",
-                "value": "center"
-              }
-            ]
-          },
-          {
-            "matcher": {
-              "id": "byName",
-              "options": "📈 方向"
-            },
-            "properties": [
-              {
-                "id": "custom.width",
-                "value": 90
-              },
-              {
-                "id": "custom.align",
-                "value": "center"
-              },
-              {
-                "id": "mappings",
-                "value": [
-                  {
-                    "type": "value",
-                    "options": {
-                      "long": {
-                        "text": "多头"
-                      },
-                      "short": {
-                        "text": "空头"
-                      }
-                    }
-                  }
-                ]
-              }
-            ]
-          },
-          {
-            "matcher": {
-              "id": "byName",
-              "options": "📦 持仓数量"
-            },
-            "properties": [
-              {
-                "id": "custom.width",
-                "value": 140
-              },
-              {
-                "id": "custom.align",
-                "value": "right"
-              },
-              {
-                "id": "decimals",
-                "value": 2
-              }
-            ]
-          },
-          {
-            "matcher": {
-              "id": "byName",
-              "options": "💰 平均成本"
-            },
-            "properties": [
-              {
-                "id": "custom.width",
-                "value": 140
-              },
-              {
-                "id": "custom.align",
-                "value": "right"
-              },
-              {
-                "id": "decimals",
-                "value": 2
-              },
-              {
-                "id": "unit",
-                "value": "currencyCNY"
-              }
-            ]
-          },
-          {
-            "matcher": {
-              "id": "byName",
-              "options": "💵 市值"
-            },
-            "properties": [
-              {
-                "id": "custom.width",
-                "value": 150
-              },
-              {
-                "id": "custom.align",
-                "value": "right"
-              },
-              {
-                "id": "decimals",
-                "value": 2
-              },
-              {
-                "id": "unit",
-                "value": "currencyCNY"
-              }
-            ]
-          },
-          {
-            "matcher": {
-              "id": "byName",
-              "options": "📈 未实现盈亏"
-            },
-            "properties": [
-              {
-                "id": "custom.width",
-                "value": 150
-              },
-              {
-                "id": "custom.align",
-                "value": "right"
-              },
-              {
-                "id": "decimals",
-                "value": 2
-              },
-              {
-                "id": "unit",
-                "value": "currencyCNY"
-              }
-            ]
-          },
-          {
-            "matcher": {
-              "id": "byName",
-              "options": "✅ 已实现盈亏"
-            },
-            "properties": [
-              {
-                "id": "custom.width",
-                "value": 150
-              },
-              {
-                "id": "custom.align",
-                "value": "right"
-              },
-              {
-                "id": "decimals",
-                "value": 2
-              },
-              {
-                "id": "unit",
-                "value": "currencyCNY"
-              }
-            ]
-          },
-          {
-            "matcher": {
-              "id": "byName",
-              "options": "💹 总盈亏"
-            },
-            "properties": [
-              {
-                "id": "custom.width",
-                "value": 150
-              },
-              {
-                "id": "custom.align",
-                "value": "right"
-              },
-              {
-                "id": "decimals",
-                "value": 2
-              },
-              {
-                "id": "unit",
-                "value": "currencyCNY"
-              }
-            ]
-          }
-        ]
-      },
-      "gridPos": {
-        "h": 9,
-        "w": 24,
-        "x": 0,
-        "y": 37
-      },
-      "id": 25,
-      "options": {
-        "cellHeight": "sm",
-        "footer": {
-          "countRows": false,
-          "fields": "",
-          "reducer": [
-            "sum"
-          ],
-          "show": false
-        },
-        "showHeader": true,
-        "sortBy": [
-          {
-            "desc": true,
-            "displayName": "📦 持仓数量"
-          }
-        ]
-      },
-      "pluginVersion": "11.2.0",
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus"
-          },
-          "editorMode": "code",
-          "expr": "quant_position_details{env=\"$env\", strategy=~\"$strategy\"}",
-          "format": "table",
-          "instant": true,
-          "legendFormat": "{{strategy}} {{symbol}} {{side}} {{metric}}",
-          "range": false,
-          "refId": "A"
-        }
-      ],
-      "title": "🧾 实时持仓明细",
-      "transformations": [
-        {
-          "id": "filterFieldsByName",
-          "options": {
-            "include": {
-              "names": [
-                "strategy",
-                "symbol",
-                "side",
-                "metric",
-                "Value"
-              ]
-            }
-          }
-        },
-        {
-          "id": "pivot",
-          "options": {
-            "columns": [
-              "metric"
-            ],
-            "fillMode": "value",
-            "rows": [
-              "strategy",
-              "symbol",
-              "side"
-            ],
-            "value": 0,
-            "values": [
-              "Value"
-            ]
-          }
-        },
-        {
-          "id": "organize",
-          "options": {
-            "excludeByName": {
-              "Time": true,
-              "__name__": true,
-              "env": true,
-              "instance": true,
-              "job": true,
-              "metric": true
-            },
-            "indexByName": {
-              "strategy": 0,
-              "symbol": 1,
-              "side": 2,
-              "quantity": 3,
-              "avg_cost": 4,
-              "market_value": 5,
-              "unrealized_pnl": 6,
-              "realized_pnl": 7,
-              "total_pnl": 8
-            },
-            "renameByName": {
-              "strategy": "📌 策略",
-              "symbol": "📊 标的",
-              "side": "📈 方向",
-              "quantity": "📦 持仓数量",
-              "avg_cost": "💰 平均成本",
-              "market_value": "💵 市值",
-              "unrealized_pnl": "📈 未实现盈亏",
-              "realized_pnl": "✅ 已实现盈亏",
-              "total_pnl": "💹 总盈亏"
-            }
-          }
-        }
-      ],
-      "type": "table"
     }
   ],
   "refresh": "5s",
@@ -1797,7 +1765,7 @@
       {
         "allValue": ".*",
         "current": {
-          "selected": false,
+          "selected": true,
           "text": [
             "All"
           ],
@@ -1832,6 +1800,6 @@
   "timezone": "Asia/Shanghai",
   "title": "🚀 量化交易系统综合监控 v2.0",
   "uid": "quantitative-trading-v2",
-  "version": 6,
+  "version": 2,
   "weekStart": ""
 }

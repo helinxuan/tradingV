@@ -158,7 +158,7 @@ class QuantTradingMetricsService:
         self._fill_counter_totals: Dict[Tuple[str, str, str, str], int] = defaultdict(int)
         self._risk_counter_totals: Dict[Tuple[str, str, str, str], int] = defaultdict(int)
         self._position_gauge_labels: Set[Tuple[str, str, str, str]] = set()
-        self._position_detail_labels: Set[Tuple[str, str, str, str, str]] = set()
+        self._position_detail_labels: Set[Tuple[str, str, str, str]] = set()
         self._pnl_labels: Set[Tuple[str, str, str]] = set()
 
         # 时间序列数据
@@ -378,8 +378,8 @@ class QuantTradingMetricsService:
 
         self.position_details = Gauge(
             'quant_position_details',
-            'Detailed metrics for active positions grouped by field',
-            ['env', 'strategy', 'symbol', 'side', 'metric']
+            'Detailed metrics for active positions',
+            ['env', 'strategy', 'symbol', 'side', 'quantity', 'avg_cost', 'market_value', 'unrealized_pnl', 'realized_pnl', 'total_pnl']
         )
         
         # === 系统健康指标 ===
@@ -1041,8 +1041,82 @@ class QuantTradingMetricsService:
             except Exception as e:
                 logger.error("市场数据监控出错", error=str(e))
 
+    def _load_positions_from_db(self):
+        """从数据库加载持仓快照并初始化指标"""
+        query = """
+        SELECT symbol, quantity, avg_cost, market_value, unrealized_pnl, realized_pnl, strategy
+        FROM trading.positions_snapshot
+        WHERE env = %(env)s
+          AND timestamp = (
+              SELECT max(timestamp)
+              FROM trading.positions_snapshot
+              WHERE env = %(env)s
+          )
+        """
+        
+        try:
+            rows = self.ch_client.execute(
+                query,
+                {"env": self.env},
+            )
+            
+            count = 0
+            for row in rows:
+                symbol = row[0]
+                quantity = float(row[1]) if row[1] else 0.0
+                avg_cost = float(row[2]) if row[2] else 0.0
+                market_value = float(row[3]) if row[3] else 0.0
+                unrealized_pnl = float(row[4]) if row[4] else 0.0
+                realized_pnl = float(row[5]) if row[5] else 0.0
+                strategy = row[6] if row[6] else 'default'
+                
+                # 初始化持仓指标
+                side = "long" if quantity >= 0 else "short"
+                if quantity != 0:
+                    self.position_sizes.labels(
+                        env=self.env,
+                        strategy=strategy,
+                        symbol=symbol,
+                        side=side
+                    ).set(abs(quantity))
+                    
+                    # 一次性设置所有持仓明细字段
+                    self.position_details.labels(
+                        env=self.env,
+                        strategy=strategy,
+                        symbol=symbol,
+                        side=side,
+                        quantity=f"{abs(quantity):.0f}",
+                        avg_cost=f"{abs(avg_cost):.2f}",
+                        market_value=f"{abs(market_value):.2f}",
+                        unrealized_pnl=f"{unrealized_pnl:.2f}",
+                        realized_pnl=f"{realized_pnl:.2f}",
+                        total_pnl=f"{(unrealized_pnl + realized_pnl):.2f}"
+                    ).set(1)
+                    
+                    # 更新PnL指标
+                    total_pnl = unrealized_pnl + realized_pnl
+                    self.realtime_pnl.labels(
+                        env=self.env,
+                        strategy=strategy,
+                        symbol=symbol
+                    ).set(total_pnl)
+                    
+                    count += 1
+            
+            if count:
+                logger.info("从数据库加载持仓快照并初始化指标", count=count)
+            else:
+                logger.info("数据库中暂无持仓快照")
+                
+        except Exception as e:
+            logger.error("从数据库加载持仓快照失败", error=str(e))
+    
     async def _monitor_positions(self):
         """监控实时持仓更新"""
+        # 启动时从数据库加载持仓快照
+        self._load_positions_from_db()
+        
         consumer = AIOKafkaConsumer(
             self.topics["positions"],
             bootstrap_servers=self.kafka_bootstrap_servers,
@@ -1095,34 +1169,20 @@ class QuantTradingMetricsService:
                             side="short"
                         ).set(0)
 
-                    metrics_map = {
-                        'quantity': abs(quantity),
-                        'avg_cost': abs(avg_cost),
-                        'market_value': abs(market_value),
-                        'unrealized_pnl': unrealized_pnl,
-                        'realized_pnl': realized_pnl,
-                        'total_pnl': unrealized_pnl + realized_pnl,
-                    }
-
-                    for metric_name, metric_value in metrics_map.items():
+                    # 一次性设置所有持仓明细字段
+                    if quantity != 0:
                         self.position_details.labels(
                             env=self.env,
                             strategy=strategy,
                             symbol=symbol,
                             side=side,
-                            metric=metric_name
-                        ).set(metric_value)
-
-                    if quantity == 0:
-                        for metric_name in metrics_map.keys():
-                            for metric_side in ("long", "short"):
-                                self.position_details.labels(
-                                    env=self.env,
-                                    strategy=strategy,
-                                    symbol=symbol,
-                                    side=metric_side,
-                                    metric=metric_name
-                                ).set(0)
+                            quantity=f"{abs(quantity):.0f}",
+                            avg_cost=f"{abs(avg_cost):.2f}",
+                            market_value=f"{abs(market_value):.2f}",
+                            unrealized_pnl=f"{unrealized_pnl:.2f}",
+                            realized_pnl=f"{realized_pnl:.2f}",
+                            total_pnl=f"{(unrealized_pnl + realized_pnl):.2f}"
+                        ).set(1)
 
                     # 更新PnL指标
                     total_pnl = unrealized_pnl + realized_pnl
@@ -1594,28 +1654,31 @@ class QuantTradingMetricsService:
                         symbol=symbol_label,
                         side=side_label,
                     ).set(abs(qty))
-                metrics_map = {
-                    'quantity': abs(qty),
-                    'avg_cost': abs(float(avg_cost or 0.0)),
-                    'market_value': abs(float(market_value or 0.0)),
-                    'unrealized_pnl': float(unrealized_pnl or 0.0),
-                    'realized_pnl': float(realized_pnl or 0.0),
-                }
+                # 计算所有指标值
+                qty_val = abs(qty)
+                avg_cost_val = abs(float(avg_cost or 0.0))
+                market_value_val = abs(float(market_value or 0.0))
+                unrealized_pnl_val = float(unrealized_pnl or 0.0)
+                realized_pnl_val = float(realized_pnl or 0.0)
                 total_pnl_value = total_pnl
                 if total_pnl_value is None:
-                    total_pnl_value = metrics_map['unrealized_pnl'] + metrics_map['realized_pnl']
+                    total_pnl_value = unrealized_pnl_val + realized_pnl_val
                 total_pnl_value = float(total_pnl_value or 0.0)
-                metrics_map['total_pnl'] = total_pnl_value
 
-                for metric_name, metric_value in metrics_map.items():
-                    active_detail_labels.add((env, strategy_label, symbol_label, side_label, metric_name))
-                    self.position_details.labels(
-                        env=env,
-                        strategy=strategy_label,
-                        symbol=symbol_label,
-                        side=side_label,
-                        metric=metric_name,
-                    ).set(metric_value)
+                # 一次性设置所有持仓明细字段
+                active_detail_labels.add((env, strategy_label, symbol_label, side_label))
+                self.position_details.labels(
+                    env=env,
+                    strategy=strategy_label,
+                    symbol=symbol_label,
+                    side=side_label,
+                    quantity=f"{qty_val:.0f}",
+                    avg_cost=f"{avg_cost_val:.2f}",
+                    market_value=f"{market_value_val:.2f}",
+                    unrealized_pnl=f"{unrealized_pnl_val:.2f}",
+                    realized_pnl=f"{realized_pnl_val:.2f}",
+                    total_pnl=f"{total_pnl_value:.2f}",
+                ).set(1)
 
                 pnl_value = total_pnl_value
                 self.realtime_pnl.labels(
@@ -1638,13 +1701,18 @@ class QuantTradingMetricsService:
 
         stale_detail_labels = self._position_detail_labels - active_detail_labels
         for label in stale_detail_labels:
-            env_label, strategy_label, symbol_label, side_label, metric_name = label
+            env_label, strategy_label, symbol_label, side_label = label
             self.position_details.labels(
                 env=env_label,
                 strategy=strategy_label,
                 symbol=symbol_label,
                 side=side_label,
-                metric=metric_name,
+                quantity="0",
+                avg_cost="0.00",
+                market_value="0.00",
+                unrealized_pnl="0.00",
+                realized_pnl="0.00",
+                total_pnl="0.00",
             ).set(0)
         self._position_detail_labels = active_detail_labels
 

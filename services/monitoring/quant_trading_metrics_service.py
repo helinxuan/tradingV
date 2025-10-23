@@ -159,6 +159,10 @@ class QuantTradingMetricsService:
         self._risk_counter_totals: Dict[Tuple[str, str, str, str], int] = defaultdict(int)
         self._position_gauge_labels: Set[Tuple[str, str, str, str]] = set()
         self._position_detail_labels: Set[Tuple[str, str, str, str]] = set()
+        self._position_detail_series: Dict[
+            Tuple[str, str, str, str],
+            Tuple[str, str, str, str, str, str, str, str, str, str],
+        ] = {}
         self._pnl_labels: Set[Tuple[str, str, str]] = set()
 
         # 时间序列数据
@@ -1069,37 +1073,63 @@ class QuantTradingMetricsService:
                 unrealized_pnl = float(row[4]) if row[4] else 0.0
                 realized_pnl = float(row[5]) if row[5] else 0.0
                 strategy = row[6] if row[6] else 'default'
-                
+
+                symbol_label = self._label_value(symbol, default="unknown")
+                strategy_label = self._label_value(strategy, default="default")
+
                 # 初始化持仓指标
                 side = "long" if quantity >= 0 else "short"
                 if quantity != 0:
                     self.position_sizes.labels(
                         env=self.env,
-                        strategy=strategy,
-                        symbol=symbol,
+                        strategy=strategy_label,
+                        symbol=symbol_label,
                         side=side
                     ).set(abs(quantity))
-                    
+
+                    quantity_label = f"{abs(quantity):.0f}"
+                    avg_cost_label = f"{abs(avg_cost):.2f}"
+                    market_value_label = f"{abs(market_value):.2f}"
+                    unrealized_label = f"{unrealized_pnl:.2f}"
+                    realized_label = f"{realized_pnl:.2f}"
+                    total_label = f"{(unrealized_pnl + realized_pnl):.2f}"
+
+                    key = (self.env, strategy_label, symbol_label, side)
+                    self._remove_position_detail_series(key)
+
                     # 一次性设置所有持仓明细字段
                     self.position_details.labels(
                         env=self.env,
-                        strategy=strategy,
-                        symbol=symbol,
+                        strategy=strategy_label,
+                        symbol=symbol_label,
                         side=side,
-                        quantity=f"{abs(quantity):.0f}",
-                        avg_cost=f"{abs(avg_cost):.2f}",
-                        market_value=f"{abs(market_value):.2f}",
-                        unrealized_pnl=f"{unrealized_pnl:.2f}",
-                        realized_pnl=f"{realized_pnl:.2f}",
-                        total_pnl=f"{(unrealized_pnl + realized_pnl):.2f}"
+                        quantity=quantity_label,
+                        avg_cost=avg_cost_label,
+                        market_value=market_value_label,
+                        unrealized_pnl=unrealized_label,
+                        realized_pnl=realized_label,
+                        total_pnl=total_label
                     ).set(1)
-                    
+
+                    self._position_detail_series[key] = (
+                        self.env,
+                        strategy_label,
+                        symbol_label,
+                        side,
+                        quantity_label,
+                        avg_cost_label,
+                        market_value_label,
+                        unrealized_label,
+                        realized_label,
+                        total_label,
+                    )
+
                     # 更新PnL指标
                     total_pnl = unrealized_pnl + realized_pnl
                     self.realtime_pnl.labels(
                         env=self.env,
-                        strategy=strategy,
-                        symbol=symbol
+                        strategy=strategy_label,
+                        symbol=symbol_label
                     ).set(total_pnl)
                     
                     count += 1
@@ -1108,10 +1138,20 @@ class QuantTradingMetricsService:
                 logger.info("从数据库加载持仓快照并初始化指标", count=count)
             else:
                 logger.info("数据库中暂无持仓快照")
-                
+
         except Exception as e:
             logger.error("从数据库加载持仓快照失败", error=str(e))
-    
+
+    def _remove_position_detail_series(self, key: Tuple[str, str, str, str]) -> None:
+        """移除持仓明细的旧序列，避免Prometheus中残留错误的标签值。"""
+
+        existing = self._position_detail_series.pop(key, None)
+        if existing:
+            try:
+                self.position_details.remove(*existing)
+            except KeyError:
+                pass
+
     async def _monitor_positions(self):
         """监控实时持仓更新"""
         # 启动时从数据库加载持仓快照
@@ -1144,52 +1184,75 @@ class QuantTradingMetricsService:
                     market_value = float(payload.get('market_value', 0.0))
                     unrealized_pnl = float(payload.get('unrealized_pnl', 0.0))
                     realized_pnl = float(payload.get('realized_pnl', 0.0))
-                    
+
+                    symbol_label = self._label_value(symbol, default="unknown")
+                    strategy_label = self._label_value(strategy, default="default")
+
                     # 更新持仓指标
                     side = "long" if quantity >= 0 else "short"
+                    key = (self.env, strategy_label, symbol_label, side)
                     if quantity != 0:
                         self.position_sizes.labels(
                             env=self.env,
-                            strategy=strategy,
-                            symbol=symbol,
+                            strategy=strategy_label,
+                            symbol=symbol_label,
                             side=side
                         ).set(abs(quantity))
-                    else:
-                        # 持仓为0时清零
-                        self.position_sizes.labels(
-                            env=self.env,
-                            strategy=strategy,
-                            symbol=symbol,
-                            side="long"
-                        ).set(0)
-                        self.position_sizes.labels(
-                            env=self.env,
-                            strategy=strategy,
-                            symbol=symbol,
-                            side="short"
-                        ).set(0)
 
-                    # 一次性设置所有持仓明细字段
-                    if quantity != 0:
+                        quantity_label = f"{abs(quantity):.0f}"
+                        avg_cost_label = f"{abs(avg_cost):.2f}"
+                        market_value_label = f"{abs(market_value):.2f}"
+                        unrealized_label = f"{unrealized_pnl:.2f}"
+                        realized_label = f"{realized_pnl:.2f}"
+                        total_label = f"{(unrealized_pnl + realized_pnl):.2f}"
+
+                        self._remove_position_detail_series(key)
+
+                        # 一次性设置所有持仓明细字段
                         self.position_details.labels(
                             env=self.env,
-                            strategy=strategy,
-                            symbol=symbol,
+                            strategy=strategy_label,
+                            symbol=symbol_label,
                             side=side,
-                            quantity=f"{abs(quantity):.0f}",
-                            avg_cost=f"{abs(avg_cost):.2f}",
-                            market_value=f"{abs(market_value):.2f}",
-                            unrealized_pnl=f"{unrealized_pnl:.2f}",
-                            realized_pnl=f"{realized_pnl:.2f}",
-                            total_pnl=f"{(unrealized_pnl + realized_pnl):.2f}"
+                            quantity=quantity_label,
+                            avg_cost=avg_cost_label,
+                            market_value=market_value_label,
+                            unrealized_pnl=unrealized_label,
+                            realized_pnl=realized_label,
+                            total_pnl=total_label
                         ).set(1)
+
+                        self._position_detail_series[key] = (
+                            self.env,
+                            strategy_label,
+                            symbol_label,
+                            side,
+                            quantity_label,
+                            avg_cost_label,
+                            market_value_label,
+                            unrealized_label,
+                            realized_label,
+                            total_label,
+                        )
+                    else:
+                        # 持仓为0时清零并移除旧的明细标签
+                        for stale_side in ("long", "short"):
+                            self.position_sizes.labels(
+                                env=self.env,
+                                strategy=strategy_label,
+                                symbol=symbol_label,
+                                side=stale_side
+                            ).set(0)
+                            self._remove_position_detail_series(
+                                (self.env, strategy_label, symbol_label, stale_side)
+                            )
 
                     # 更新PnL指标
                     total_pnl = unrealized_pnl + realized_pnl
                     self.realtime_pnl.labels(
                         env=self.env,
-                        strategy=strategy,
-                        symbol=symbol
+                        strategy=strategy_label,
+                        symbol=symbol_label
                     ).set(total_pnl)
                     
                     logger.debug(
@@ -1617,7 +1680,7 @@ class QuantTradingMetricsService:
 
         active_labels: Set[Tuple[str, str, str, str]] = set()
         active_pnl_labels: Set[Tuple[str, str, str]] = set()
-        active_detail_labels: Set[Tuple[str, str, str, str, str]] = set()
+        active_detail_labels: Set[Tuple[str, str, str, str]] = set()
         if latest_position_ts:
             try:
                 position_rows = self.ch_client.execute(
@@ -1646,47 +1709,81 @@ class QuantTradingMetricsService:
                 strategy_label = self._label_value(strategy, default="default")
                 qty = float(quantity or 0.0)
                 side_label = "long" if qty >= 0 else "short"
+                key = (env, strategy_label, symbol_label, side_label)
                 if qty != 0:
-                    active_labels.add((env, strategy_label, symbol_label, side_label))
+                    active_labels.add(key)
                     self.position_sizes.labels(
                         env=env,
                         strategy=strategy_label,
                         symbol=symbol_label,
                         side=side_label,
                     ).set(abs(qty))
-                # 计算所有指标值
-                qty_val = abs(qty)
-                avg_cost_val = abs(float(avg_cost or 0.0))
-                market_value_val = abs(float(market_value or 0.0))
-                unrealized_pnl_val = float(unrealized_pnl or 0.0)
-                realized_pnl_val = float(realized_pnl or 0.0)
-                total_pnl_value = total_pnl
-                if total_pnl_value is None:
-                    total_pnl_value = unrealized_pnl_val + realized_pnl_val
-                total_pnl_value = float(total_pnl_value or 0.0)
 
-                # 一次性设置所有持仓明细字段
-                active_detail_labels.add((env, strategy_label, symbol_label, side_label))
-                self.position_details.labels(
-                    env=env,
-                    strategy=strategy_label,
-                    symbol=symbol_label,
-                    side=side_label,
-                    quantity=f"{qty_val:.0f}",
-                    avg_cost=f"{avg_cost_val:.2f}",
-                    market_value=f"{market_value_val:.2f}",
-                    unrealized_pnl=f"{unrealized_pnl_val:.2f}",
-                    realized_pnl=f"{realized_pnl_val:.2f}",
-                    total_pnl=f"{total_pnl_value:.2f}",
-                ).set(1)
+                    qty_val = abs(qty)
+                    avg_cost_val = abs(float(avg_cost or 0.0))
+                    market_value_val = abs(float(market_value or 0.0))
+                    unrealized_pnl_val = float(unrealized_pnl or 0.0)
+                    realized_pnl_val = float(realized_pnl or 0.0)
+                    total_pnl_value = total_pnl
+                    if total_pnl_value is None:
+                        total_pnl_value = unrealized_pnl_val + realized_pnl_val
+                    total_pnl_value = float(total_pnl_value or 0.0)
 
-                pnl_value = total_pnl_value
-                self.realtime_pnl.labels(
-                    env=env,
-                    strategy=strategy_label,
-                    symbol=symbol_label,
-                ).set(pnl_value)
-                active_pnl_labels.add((env, strategy_label, symbol_label))
+                    self._remove_position_detail_series(key)
+
+                    quantity_label = f"{qty_val:.0f}"
+                    avg_cost_label = f"{avg_cost_val:.2f}"
+                    market_value_label = f"{market_value_val:.2f}"
+                    unrealized_label = f"{unrealized_pnl_val:.2f}"
+                    realized_label = f"{realized_pnl_val:.2f}"
+                    total_label = f"{total_pnl_value:.2f}"
+
+                    # 一次性设置所有持仓明细字段
+                    self.position_details.labels(
+                        env=env,
+                        strategy=strategy_label,
+                        symbol=symbol_label,
+                        side=side_label,
+                        quantity=quantity_label,
+                        avg_cost=avg_cost_label,
+                        market_value=market_value_label,
+                        unrealized_pnl=unrealized_label,
+                        realized_pnl=realized_label,
+                        total_pnl=total_label,
+                    ).set(1)
+
+                    self._position_detail_series[key] = (
+                        env,
+                        strategy_label,
+                        symbol_label,
+                        side_label,
+                        quantity_label,
+                        avg_cost_label,
+                        market_value_label,
+                        unrealized_label,
+                        realized_label,
+                        total_label,
+                    )
+
+                    pnl_value = total_pnl_value
+                    self.realtime_pnl.labels(
+                        env=env,
+                        strategy=strategy_label,
+                        symbol=symbol_label,
+                    ).set(pnl_value)
+                    active_pnl_labels.add((env, strategy_label, symbol_label))
+                    active_detail_labels.add(key)
+                else:
+                    # 持仓已归零，确保移除可能存在的长短方向明细
+                    self._remove_position_detail_series((env, strategy_label, symbol_label, "long"))
+                    self._remove_position_detail_series((env, strategy_label, symbol_label, "short"))
+
+                    self.realtime_pnl.labels(
+                        env=env,
+                        strategy=strategy_label,
+                        symbol=symbol_label,
+                    ).set(float(total_pnl or 0.0))
+                    active_pnl_labels.add((env, strategy_label, symbol_label))
 
         stale_labels = self._position_gauge_labels - active_labels
         for label in stale_labels:
@@ -1701,19 +1798,7 @@ class QuantTradingMetricsService:
 
         stale_detail_labels = self._position_detail_labels - active_detail_labels
         for label in stale_detail_labels:
-            env_label, strategy_label, symbol_label, side_label = label
-            self.position_details.labels(
-                env=env_label,
-                strategy=strategy_label,
-                symbol=symbol_label,
-                side=side_label,
-                quantity="0",
-                avg_cost="0.00",
-                market_value="0.00",
-                unrealized_pnl="0.00",
-                realized_pnl="0.00",
-                total_pnl="0.00",
-            ).set(0)
+            self._remove_position_detail_series(label)
         self._position_detail_labels = active_detail_labels
 
         stale_pnl_labels = self._pnl_labels - active_pnl_labels

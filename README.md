@@ -125,7 +125,21 @@ python scripts/start_services.py --env dev
 数据采集层 (Tiger API) → Kafka 事件总线 → 在线推理 (Qlib)
                 ↓                              ↓
         ClickHouse 存储              风控决策 → 订单执行
+
+                 ↓
+         Realtime Aggregator → Redis 热缓存 → React GUI
+                           ↘︎  ClickHouse 预聚合
+
 ```
+
+### ♻️ Realtime Aggregator（新增缓存层）
+
+- **Kafka 多源消费**：统一消费 `market`/`signals`/`orders`/`fills` topic，按事件类型分流。
+- **Redis 热状态**：维护 `positions`、`last_price`、`pnl_rt`、`pending` 等 Hash/Value，GUI <300ms 获取。
+- **WebSocket 推送**：内置 SSE/WebSocket 通道，事件触发即刻向 React 面板广播增量数据。
+- **ClickHouse 批量写**：将实时明细与分钟聚合缓冲，按 1s 窗口批量写入 `realtime_*` 系列表。
+- **轻量告警**：内置窗口化 PnL 监控，支持 Lark/企微 webhook 告警，默认 60s/300s 冷却。
+- **部署集成**：通过 `scripts/start_services.py` 统一调度，默认端口 `8008`（健康）/`9010`（Prometheus）。
 
 详细架构请参考 [系统架构与实施状态](docs/SYSTEM_STATUS.md)
 

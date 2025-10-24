@@ -43,9 +43,10 @@ class SystemMonitor:
         self.service_health = {}
         self.services = {
             "clock": "http://localhost:8001/health",
-            "qlib_online": "http://localhost:8003/health", 
+            "qlib_online": "http://localhost:8003/health",
             "decision_engine": "http://localhost:8004/health",
-            "tiger_adapter": "http://localhost:8005/health"
+            "tiger_adapter": "http://localhost:8005/health",
+            "realtime_aggregator": "http://localhost:8008/health",
         }
         
         # Kafka topics

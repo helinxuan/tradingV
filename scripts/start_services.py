@@ -92,6 +92,7 @@ class ServiceManager:
                 "execution_adapter",  # 自动选择 mock 适配器
                 "clickhouse_ingest",
                 "order_persistence",
+                "realtime_aggregator",
                 "quant_trading_metrics"
             ]
         elif self.env == "paper":
@@ -103,6 +104,7 @@ class ServiceManager:
                 "execution_adapter",  # 自动选择 tiger 适配器
                 "clickhouse_ingest",
                 "order_persistence",
+                "realtime_aggregator",
                 "quant_trading_metrics"
             ]
         elif self.env == "live":
@@ -114,6 +116,7 @@ class ServiceManager:
                 "execution_adapter",  # 自动选择 tiger 适配器
                 "clickhouse_ingest",
                 "order_persistence",
+                "realtime_aggregator",
                 "quant_trading_metrics"
             ]
         else:
@@ -208,6 +211,19 @@ class ServiceManager:
                 health_check_endpoint="http://localhost:8007/health",
                 env_vars={
                     "TRADING_CLICKHOUSE_INGEST_METRICS_PORT": "9008"  # 避免与9007端口冲突
+                }
+            ),
+            "realtime_aggregator": ServiceConfig(
+                name="Realtime Aggregator Service",
+                module_path="services.realtime.realtime_aggregator_service",
+                port=8008,
+                dependencies=["clickhouse_ingest"],
+                startup_timeout=120,
+                health_check_interval=3.0,
+                priority=8,
+                health_check_endpoint="http://localhost:8008/health",
+                env_vars={
+                    "TRADING_REALTIME_AGGREGATOR_METRICS_PORT": "9010"
                 }
             ),
             "quant_trading_metrics": ServiceConfig(

@@ -6,6 +6,13 @@
 
 ## 📝 更新日志
 
+### 2025-09-26: 实时聚合缓存层上线
+- ✅ **Realtime Aggregator**：Kafka→Redis→WebSocket 热路径就绪，批量写 ClickHouse `realtime_*` 系列表
+- ✅ **缓存配置**：统一 `EnvConfig` Redis 参数 + `requirements.txt` 增加 `redis` 依赖
+- ✅ **服务编排**：`start_services.py` 新增 `realtime_aggregator`，默认端口 `8008/9010`
+- ✅ **监控拓扑**：`monitor_system.py` 与 README 架构图同步缓存层
+- 📊 **系统完成度**：92% → 95%
+
 ### 2025-09-24: 监控系统架构完善
 - ✅ **监控系统完成**: 企业级可观测性架构，50+专业量化指标
 - ✅ **文档完善**: 新增 [MONITORING_GUIDE.md](MONITORING_GUIDE.md) 详细监控指南
@@ -107,6 +114,7 @@
 | **特征工程服务** | ✅ 完成 | 85% | 独立Alpha158特征计算服务 |
 | **业务监控服务** | ✅ 完成 | 100% | 50+专业指标，实时流+历史回填，完整监控链路 |
 | **Grafana仪表板** | ✅ 完成 | 100% | 量化交易+系统可观测性双面板，中文本地化 |
+| **Realtime Aggregator** | ✅ 完成 | 90% | Kafka→Redis 热缓存→WebSocket 推送→ClickHouse 预聚合 |
 | **监控基础设施** | ✅ 完成 | 100% | Prometheus+Grafana Docker自动部署，1秒高频采集 |
 
 ### ⚠️ 部分完成/需调整 (30%)

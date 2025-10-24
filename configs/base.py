@@ -34,6 +34,13 @@ class EnvConfig(BaseSettings):
     clickhouse_user: str = Field("default")
     clickhouse_password: str = Field("123456")
 
+    # Redis - 实时缓存
+    redis_host: str = Field("127.0.0.1", description="Redis 主机地址")
+    redis_port: int = Field(6379, description="Redis 端口")
+    redis_db: int = Field(0, description="Redis 数据库索引")
+    redis_password: str = Field("", description="Redis 认证密码")
+    redis_ssl: bool = Field(False, description="是否启用 Redis SSL/TLS")
+
     # 默认账户/用户信息
     default_account_id: str = Field(
         "paper_account",
